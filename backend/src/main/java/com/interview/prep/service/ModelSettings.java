@@ -60,15 +60,8 @@ public class ModelSettings {
     /** 保存模型设置，加密新密钥且禁止将旧密钥转发到新地址。 */
     @Transactional
     public View update(String url, String model, String style, String key, boolean clear) throws Exception {
-        url = url.strip().replaceAll("/+$", "");
+        url = validateUrl(url);
         model = model.strip();
-        URI endpoint = URI.create(url);
-        String host = endpoint.getHost();
-        boolean loopback = List.of("127.0.0.1","localhost","[::1]").contains(host == null ? "" : host.toLowerCase(java.util.Locale.ROOT));
-        boolean validScheme = "https".equalsIgnoreCase(endpoint.getScheme()) || (loopback && "http".equalsIgnoreCase(endpoint.getScheme()));
-        if (host == null || !validScheme || endpoint.getUserInfo() != null || endpoint.getQuery() != null || endpoint.getFragment() != null) {
-            throw new IllegalArgumentException("请输入有效的 HTTPS 接口地址，本机可使用 HTTP");
-        }
         if (!List.of("strict","friendly","deep").contains(style)) throw new IllegalArgumentException("面试官风格无效");
         var previous = db.queryForList("SELECT llm_base_url,api_key_cipher FROM user_config WHERE user_id=1");
         String stored = null;
@@ -89,6 +82,33 @@ public class ModelSettings {
                 """, url, model, stored, style);
         }
         return view();
+    }
+
+    /** 校验接口地址，供保存设置和测试未保存的设置共用。 */
+    private String validateUrl(String input) {
+        String url = input.strip().replaceAll("/+$", "");
+        URI endpoint;
+        try { endpoint = URI.create(url); }
+        catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("接口地址格式无效"); }
+        String host = endpoint.getHost();
+        boolean loopback = List.of("127.0.0.1","localhost","[::1]").contains(host == null ? "" : host.toLowerCase(java.util.Locale.ROOT));
+        boolean validScheme = "https".equalsIgnoreCase(endpoint.getScheme()) || (loopback && "http".equalsIgnoreCase(endpoint.getScheme()));
+        if (host == null || !validScheme || endpoint.getUserInfo() != null || endpoint.getQuery() != null || endpoint.getFragment() != null) {
+            throw new IllegalArgumentException("请输入有效的 HTTPS 接口地址，本机可使用 HTTP");
+        }
+        return url;
+    }
+
+    /** 测试表单连接，已保存的密钥只能用于原地址。 */
+    Connection preview(String address, String model, String key, boolean clear) throws Exception {
+        String url = validateUrl(address);
+        String secret = clear || key == null ? "" : key.strip();
+        if (secret.isEmpty() && !clear) {
+            var current = connection();
+            if (url.equals(current.url().replaceAll("/+$", ""))) secret = current.apiKey();
+        }
+        if (secret == null || secret.isBlank()) throw new IllegalArgumentException("请填写此接口对应的模型密钥");
+        return new Connection(url, model.strip(), secret, "strict");
     }
 
     /** 获取当前模型连接信息，环境密钥只允许用于其配置的地址。 */

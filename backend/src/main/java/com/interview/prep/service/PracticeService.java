@@ -46,24 +46,29 @@ public class PracticeService {
             throw new IllegalArgumentException("请选择练习模式");
         }
         Question question = questions.get(questionId);
-        var grade = llm.grade(context(question) + "\n候选追问：" + probes(question)
-            + "\n根据首次回答选择至多一个尚未覆盖的候选问题，原样填入 next_probe_question。"
-            + "候选均已覆盖时返回空字符串；没有预设候选时可根据遗漏点提问。", answer);
+        var coverage = new ProbeCoverage(probes(question), new java.util.LinkedHashSet<>());
+        var grade = llm.grade(context(question) + "\n候选追问：\n" + coverage.numbered()
+            + "\n根据首次回答选择至多一个未覆盖的候选作为 next_probe_question，可以自然改写。"
+            + "covered_probe_ids 返回已答到和本次选中提问的候选编号数组，均已覆盖时不再提问。", answer);
         String first = java.util.Objects.toString(grade.nextProbeQuestion(), "").strip();
+        if (grade.coveredProbeIds() != null) grade.coveredProbeIds().forEach(coverage::mark);
+        else coverage.infer(first);
+        String covered = json.writeValueAsString(coverage.covered);
         String matched = json.writeValueAsString(grade.matchedPoints());
         String missed = json.writeValueAsString(grade.missedPoints());
         Long id = transaction.execute(status -> {
             db.update("""
-                INSERT INTO practice_session (user_id,question_id,topic,mode,user_answer,score,matched_points,missed_points,ai_comment)
-                VALUES (1,?,?,?,?,?,?,?,?)
-                """, questionId, question.topic, mode, answer, grade.score(), matched, missed, grade.comment());
+                INSERT INTO practice_session (user_id,question_id,topic,mode,user_answer,score,matched_points,missed_points,ai_comment,covered_probes)
+                VALUES (1,?,?,?,?,?,?,?,?,?)
+                """, questionId, question.topic, mode, answer, grade.score(), matched, missed, grade.comment(), covered);
             Long saved = db.queryForObject(lastIdSql, Long.class);
             notes.schedule(question, grade.score(), "RECALL".equals(mode));
             if (!first.isBlank()) saveMessage(saved, "ASSISTANT", "INTERVIEWER", first);
             return saved;
         });
         return Map.of("sessionId", id, "score", grade.score(), "matchedPoints", grade.matchedPoints(),
-            "missedPoints", grade.missedPoints(), "comment", grade.comment(), "nextProbeQuestion", first);
+            "missedPoints", grade.missedPoints(), "comment", grade.comment(), "nextProbeQuestion", first,
+            "remainingSubQuestions", coverage.remaining());
     }
 
     /** 读取当前用户的会话和按顺序保存的追问消息。 */
@@ -98,27 +103,35 @@ public class PracticeService {
         var history = messages(id);
         var probes = probes(question);
         boolean interviewer = "INTERVIEWER".equals(mode);
-        var asked = history.stream()
-            .filter(row -> "INTERVIEWER".equals(row.get("chatMode")) && "ASSISTANT".equals(row.get("role")))
-            .map(row -> row.get("content").toString()).toList();
-        var candidates = probes.stream().filter(probe -> asked.stream().noneMatch(reply -> reply.contains(probe))).toList();
+        String stored = db.queryForObject("SELECT covered_probes FROM practice_session WHERE id=?", String.class, id);
+        Set<String> covered = new java.util.LinkedHashSet<>();
+        if (stored != null) {
+            try { json.readTree(stored).forEach(item -> covered.add(item.asText())); }
+            catch (java.io.IOException e) { throw new IllegalStateException("无法读取追问进度", e); }
+        } else {
+            var legacy = new ProbeCoverage(probes, covered);
+            history.stream().filter(row -> "INTERVIEWER".equals(row.get("chatMode")) && "ASSISTANT".equals(row.get("role")))
+                .forEach(row -> legacy.infer(row.get("content").toString()));
+        }
+        var coverage = new ProbeCoverage(probes, covered);
         String instruction = interviewer
             ? "你是面试官。先简要点评本轮回答，再结合首次回答和全部对话判断哪些知识点已经覆盖。"
-                + "从以下候选中最多选一道尚未覆盖、未问过的问题，自然过渡，保留所选问句原文。"
-                + "若无合适候选，只点评并结束本题。候选追问：" + candidates
+                + "从以下候选中最多选一道尚未覆盖、未问过的问题，自然过渡，可改写问句。"
+                + "若无合适候选，只点评并结束本题。回复以 [[0,2]] 形式标注本轮已答到或已提问的编号，"
+                + "没有则以 [[]] 开头，标记后直接给出正文。候选追问：\n" + coverage.numbered()
             : "你是技术导师。用中文直接回答用户的疑问，可以举小例子。";
         var prompt = new ArrayList<Map<String,String>>();
         prompt.add(Map.of("role", "system", "content", instruction + "\n" + context(question)));
         prompt.add(Map.of("role", "user", "content", "首次作答：" + session.get("userAnswer")));
         for (var row : history) {
-            if (interviewer || mode.equals(row.get("chatMode"))) {
-                prompt.add(Map.of("role", row.get("role").toString().toLowerCase(java.util.Locale.ROOT),
-                    "content", row.get("content").toString()));
-            }
+            boolean user = "USER".equals(row.get("role"));
+            String speaker = user ? "[学员]" : "TUTOR".equals(row.get("chatMode")) ? "[导师]" : "[面试官]";
+            prompt.add(Map.of("role", user ? "user" : "assistant", "content", speaker + row.get("content")));
         }
         prompt.add(Map.of("role", "user", "content", message));
         StringBuilder answer = new StringBuilder();
-        return llm.streamChat(prompt).map(token -> {
+        return llm.streamChat(prompt, interviewer)
+            .map(token -> interviewer ? coverage.body(token) : token).filter(token -> !token.isEmpty()).map(token -> {
             answer.append(token);
             return event("delta", Map.of("content", token));
         }).concatWith(Mono.fromCallable(() -> {
@@ -126,11 +139,15 @@ public class PracticeService {
                 throw new IllegalStateException("模型回复为空");
             }
             Long messageId = transaction.execute(status -> {
+                if (interviewer) {
+                    coverage.infer(answer.toString());
+                    db.update("UPDATE practice_session SET covered_probes=? WHERE id=?",
+                        json.valueToTree(coverage.covered).toString(), id);
+                }
                 saveMessage(id, "USER", mode, message);
                 return saveMessage(id, "ASSISTANT", mode, answer.toString());
             });
-            return event("done", Map.of("messageId", messageId, "remainingSubQuestions", candidates.stream()
-                .filter(probe -> !interviewer || answer.indexOf(probe) < 0).count()));
+            return event("done", Map.of("messageId", messageId, "remainingSubQuestions", coverage.remaining()));
         }).subscribeOn(Schedulers.boundedElastic()));
     }
 

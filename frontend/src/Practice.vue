@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import MarkdownText from './MarkdownText.vue'
 import { api, chat } from './api'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
@@ -20,9 +20,9 @@ type Mode = 'RANDOM' | 'TOPIC' | 'RECALL'
 type ChatMode = 'INTERVIEWER' | 'TUTOR'
 type Card = { id: number; title: string; topic: string; source: string; companyTags: string[] }
 type Detail = Card & { standardAnswer: string; subQuestions: string[] }
-type Grade = { sessionId: number; score: number; matchedPoints: string[]; missedPoints: string[]; comment: string; nextProbeQuestion: string }
+type Grade = { sessionId: number; score: number; matchedPoints: string[]; missedPoints: string[]; comment: string; nextProbeQuestion: string; remainingSubQuestions?: number }
 type Message = { role: 'USER' | 'ASSISTANT'; content: string; mode?: ChatMode }
-const mode = ref<Mode>('RANDOM')
+const mode = ref<Mode>(routeMode())
 const chatMode = ref<ChatMode>('INTERVIEWER')
 const topics = ref<{ topic: string; totalCount: number; dueReviewCount: number }[]>([])
 const topic = ref('')
@@ -31,6 +31,7 @@ const seen = ref<number[]>([])
 const answer = ref('')
 const grade = ref<Grade | null>(null)
 const messages = ref<Message[]>([])
+const remaining = ref<number>()
 const draft = ref('')
 const detail = ref<Detail | null>(null)
 const showAnswer = ref(false)
@@ -104,7 +105,7 @@ async function appendNote(snippet: string | string[]) {
 
 /** 在离开练习或打开另一个题号前保存笔记。 */
 async function canNavigate() {
-  if (busy.value) return false
+  if (blocking.value) return false
   try { await flushNote(); return true }
   catch (problem) { notify(problem, true); return false }
 }
@@ -113,29 +114,43 @@ onBeforeRouteUpdate(canNavigate)
 const editing = ref(false)
 const editingText = ref('')
 const busy = ref('')
+const blocking = computed(() => Boolean(busy.value && busy.value !== 'next'))
+let requestNumber = 0
+let initialized = false
+let active = true
 const asked = ref(0)
 const lastMessage = ref<HTMLElement | null>(null)
 
 /** 载入专题后获取本轮第一题。 */
 async function initialize() {
   try {
-    topics.value = await loadTopics()
-    topic.value = topics.value[0]?.topic || ''
+    busy.value = 'next'
+    const rows = await loadTopics()
+    if (!active) return
+    topics.value = rows
+    topic.value = rows[0]?.topic || ''
+    initialized = true
     await loadRoute()
-  } catch (problem) { notify(problem, true) }
+  } catch (problem) { if (active) notify(problem, true); busy.value = '' }
 }
 
 /** 保留当前题直到下一道题查询成功。 */
 async function loadNext(early = false, id?: string) {
+  const request = ++requestNumber
   busy.value = 'next'
 
   try {
     await flushNote()
+    if (request !== requestNumber) return
     const query = new URLSearchParams({ mode: mode.value })
     if (early) query.set('early', 'true')
     if (mode.value === 'TOPIC') query.set('topic', topic.value)
     if (seen.value.length) query.set('excludeIds', seen.value.join(','))
-    const next = await api<Card | null>(id ? '/questions/' + encodeURIComponent(id) : '/questions/next?' + query)
+    const canDraw = id || mode.value !== 'TOPIC' || topic.value
+    const next = canDraw ? await api<Card | null>(id ? '/questions/' + encodeURIComponent(id) : '/questions/next?' + query) : null
+    if (request !== requestNumber) return
+    const nextNote = next ? await api<Note | null>('/notes/by-question/' + next.id) : null
+    if (request !== requestNumber) return
     question.value = next
     if (next) seen.value.push(next.id)
     answer.value = ''
@@ -148,17 +163,21 @@ async function loadNext(early = false, id?: string) {
     tab.value = 'answer'
     notePreview.value = false
     noteStatus.value = ''
-    note.value = null
-    noteText.value = ''
-    if (next) await readNote(next.id)
-  } catch (problem) { notify(problem, true) }
-  finally { busy.value = '' }
+    note.value = nextNote
+    noteText.value = nextNote?.knowledgePoints || ''
+  } catch (problem) { if (request === requestNumber) notify(problem, true) }
+  finally { if (request === requestNumber) busy.value = '' }
+}
+
+/** 读取网址中的模式，不依赖异步返回的专题列表。 */
+function routeMode(): Mode {
+  return route.query.mode === 'RECALL' ? 'RECALL' : route.query.mode === 'TOPIC' ? 'TOPIC' : 'RANDOM'
 }
 
 /** 按网址载入指定题目或练习范围，支持浏览器前进、后退。 */
 async function loadRoute() {
   const previous = mode.value
-  mode.value = route.query.mode === 'RECALL' ? 'RECALL' : route.query.mode === 'TOPIC' && topic.value ? 'TOPIC' : 'RANDOM'
+  mode.value = routeMode()
   if (previous !== mode.value) seen.value = []
   const id = typeof route.query.questionId === 'string' ? route.query.questionId : undefined
   await loadNext(false, id)
@@ -176,7 +195,7 @@ function advance() {
   if (route.query.questionId) void router.replace({ path: '/practice', query: { mode: mode.value } })
   else void loadNext()
 }
-watch(() => route.fullPath, () => { if (route.path === '/practice') void loadRoute() })
+watch(() => route.fullPath, () => { if (initialized && route.path === '/practice') void loadRoute() })
 
 /** 切换范围时开启新一轮抽题。 */
 function restart() {
@@ -195,6 +214,7 @@ async function evaluate() {
       questionId: question.value.id, mode: mode.value, userAnswer: answer.value.trim(),
     })
     grade.value = result
+    remaining.value = result.remainingSubQuestions
     asked.value += 1
     if (result.nextProbeQuestion) messages.value = [{ role: 'ASSISTANT', mode: 'INTERVIEWER', content: result.nextProbeQuestion }]
     await readNote(question.value.id)
@@ -204,9 +224,8 @@ async function evaluate() {
 }
 
 /** 将流式回复写入最后一条消息，失败后恢复草稿。 */
-async function send() {
-  if (!grade.value || !draft.value.trim()) return
-  const content = draft.value.trim()
+async function send(content = draft.value.trim()) {
+  if (busy.value || !grade.value || !content) return
   const before = messages.value.length
   draft.value = ''
   busy.value = 'chat'
@@ -215,7 +234,7 @@ async function send() {
   await nextTick()
   lastMessage.value?.scrollIntoView({ block: 'nearest' })
   try {
-    await chat(grade.value.sessionId, chatMode.value, content, text => {
+    remaining.value = await chat(grade.value.sessionId, chatMode.value, content, text => {
       messages.value[before + 1].content += text
     })
   } catch (problem) {
@@ -265,6 +284,7 @@ async function saveAnswer() {
 }
 
 onMounted(initialize)
+onBeforeUnmount(() => { active = false; requestNumber++; clearTimeout(timer) })
 </script>
 
 
@@ -273,11 +293,11 @@ onMounted(initialize)
     <header class="page-head"><h1>面试练习</h1><span class="muted">本次已答 <b>{{ asked }}</b> 题</span></header>
     <div class="toolbar">
       <div class="segment" aria-label="练习模式">
-        <button v-for="item in modes" :key="item.mode" :aria-pressed="mode === item.mode" :disabled="!!busy || (item.mode === 'TOPIC' && !topics.length)" @click="selectMode(item.mode)">
+        <button v-for="item in modes" :key="item.mode" :aria-pressed="mode === item.mode" :disabled="!initialized || blocking || (item.mode === 'TOPIC' && !topics.length)" @click="selectMode(item.mode)">
           <component :is="item.icon" />{{ item.label }}
         </button>
       </div>
-      <select v-if="mode === 'TOPIC'" v-model="topic" :disabled="!!busy" aria-label="选择专题" @change="restart">
+      <select v-if="mode === 'TOPIC'" v-model="topic" :disabled="!initialized || blocking" aria-label="选择专题" @change="restart">
         <option v-for="row in topics" :key="row.topic" :value="row.topic">{{ row.topic }}（{{ row.totalCount }}）</option>
       </select>
       <div v-if="question" class="actions toolbar-end"><button :aria-expanded="!collapsed" @click="collapsed = !collapsed">
@@ -324,9 +344,10 @@ onMounted(initialize)
           <div v-for="(message,i) in messages" :key="i" class="message" :class="message.role.toLowerCase()">
             <div class="section-title"><strong>{{ message.role === 'USER' ? '我' : message.mode === 'TUTOR' ? 'AI 导师' : 'AI 面试官' }}</strong>
               <button v-if="message.role === 'ASSISTANT' && message.content" class="text-btn" :disabled="!!busy" @click="appendNote(message.content)"><Plus />存笔记</button></div>
-            <MarkdownText :text="message.content || '正在生成…'" /></div><div ref="lastMessage"></div>
-          <form class="chat-form" @submit.prevent="send"><label for="chat">{{ chatMode === 'TUTOR' ? '你的问题' : '你的追问回答' }}</label>
-            <textarea id="chat" v-model="draft" rows="3" :disabled="!!busy"></textarea><button class="primary" :disabled="!!busy || !draft.trim()"><Send />{{ busy === 'chat' ? '正在回复…' : '发送' }}</button></form>
+            <MarkdownText :text="message.content || '正在生成…'" :diagrams="!(busy === 'chat' && i === messages.length - 1)" /></div><div ref="lastMessage"></div>
+          <form class="chat-form" @submit.prevent="send()"><label for="chat">{{ chatMode === 'TUTOR' ? '你的问题' : '你的追问回答' }}</label>
+            <textarea id="chat" v-model="draft" rows="3" :disabled="!!busy" @keydown.ctrl.enter.prevent="send()"></textarea><div class="actions"><button class="primary" :disabled="!!busy || !draft.trim()"><Send />{{ busy === 'chat' ? '正在回复…' : '发送' }}</button>
+              <button v-if="chatMode === 'INTERVIEWER'" type="button" :disabled="!!busy || !!draft.trim() || remaining === 0" @click="send('请继续追问下一个尚未覆盖的问题。')">继续追问下一题</button></div></form>
         </section>
       </div>
       <aside v-if="!collapsed" class="panel review">

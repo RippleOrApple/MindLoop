@@ -12,6 +12,7 @@ import java.util.*;
 import java.util.function.IntConsumer;
 @Component
 public class PdfDocumentParser implements DocumentParser {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(PdfDocumentParser.class);
     private final DeepSeekClient llm;
     /** 注入 PDF 文本清洗客户端。 */
     public PdfDocumentParser(DeepSeekClient llm) { this.llm=llm; }
@@ -30,6 +31,7 @@ public class PdfDocumentParser implements DocumentParser {
         try (PDDocument pdf = Loader.loadPDF(file.toFile())) {
             PDFTextStripper stripper = new PDFTextStripper();
             stripper.setSortByPosition(true);
+            int consecutiveOutages = 0;
             int total = pdf.getNumberOfPages();
             for (int first = 1; first <= total; first += MAIN_PAGES) {
                 int last = Math.min(first + MAIN_PAGES - 1, total);
@@ -43,11 +45,21 @@ public class PdfDocumentParser implements DocumentParser {
                         chunk.append(pages.get(page));
                     }
                     result.addAll(parseWindow(chunk.toString(), topic, first, last));
+                    consecutiveOutages = 0;
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     throw interrupted;
                 } catch (Exception failed) {
-                    failedPages.add(first + "–" + last);
+                    var failure = ModelFailure.from(failed);
+                    String range = first + "–" + last + "（" + failure.reason() + "）";
+                    failedPages.add(range);
+                    log.warn("PDF 任务 {} 页段 {} 解析失败，异常类型 {}", taskId, range, failed.getClass().getSimpleName());
+                    consecutiveOutages = failure.recovery() == ModelFailure.Recovery.RETRY_SERVICE ? consecutiveOutages + 1 : 0;
+                    if (failure.stop() || consecutiveOutages >= 2) {
+                        if (last < total) failedPages.add((last + 1) + "–" + total + "（已停止，未解析）");
+                        if (result.isEmpty()) throw new IllegalArgumentException("解析失败页段：" + String.join("、", failedPages));
+                        break;
+                    }
                 }
                 for (int page = first; page <= last; page++) pages.remove(page);
                 progress.accept(10 + 85 * last / total);
@@ -63,14 +75,7 @@ public class PdfDocumentParser implements DocumentParser {
                 return llm.parsePdf(text, topic, first, last);
             } catch (Exception e) {
                 if (e instanceof InterruptedException interrupted) throw interrupted;
-                boolean retryable = !(e instanceof IllegalArgumentException)
-                    && (!(e instanceof org.springframework.web.reactive.function.client.WebClientResponseException http)
-                        || http.getStatusCode().is5xxServerError() || http.getStatusCode().value() == 429);
-                if (attempt == 2 || !retryable) {
-                    String reason = e instanceof org.springframework.web.reactive.function.client.WebClientResponseException http
-                        ? "HTTP " + http.getStatusCode().value() : e.getClass().getSimpleName();
-                    throw new IllegalArgumentException("PDF 第 " + first + "–" + last + " 页解析失败（" + reason + "）", e);
-                }
+                if (attempt == 2 || !ModelFailure.from(e).retry()) throw e;
                 Thread.sleep(2000);
             }
         }

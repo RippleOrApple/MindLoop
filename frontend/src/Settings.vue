@@ -16,12 +16,25 @@ const settings = ref<Settings>()
 const key = ref('')
 const clear = ref(false)
 const busy = ref(false)
+const testing = ref(false)
 
 
 /** 加载模型设置，服务端只返回密钥配置状态。 */
 async function load() {
   try { settings.value = await api('/config') }
   catch (problem) { notify(problem, true) }
+}
+
+/** 验证当前输入的地址、模型和密钥，保留未保存的编辑。 */
+async function testConnection() {
+  if (!settings.value || testing.value || busy.value) return
+  testing.value = true
+  try {
+    const { llmBaseUrl, llmModel, interviewerStyle } = settings.value
+    await api('/config/test', 'POST', { llmBaseUrl, llmModel, interviewerStyle, apiKey: key.value, clearApiKey: clear.value })
+    notify('连接成功，模型 ' + llmModel + ' 已响应')
+  } catch (problem) { notify(problem, true) }
+  finally { testing.value = false }
 }
 
 /** 保存当前模型、追问风格和本次输入的密钥。 */
@@ -54,5 +67,6 @@ onMounted(load)
   <section class="panel"><h2><SlidersHorizontal />面试官风格</h2>
     <div class="styles" role="group" aria-label="面试官风格"><button v-for="style in styles" :key="style.value" type="button" :aria-pressed="settings.interviewerStyle === style.value" @click="settings.interviewerStyle = style.value">
       <component :is="style.icon" /><strong>{{ style.name }}</strong><small>{{ style.text }}</small><Check v-if="settings.interviewerStyle === style.value" class="chosen-icon" /></button></div></section>
-  <button class="primary" :disabled="busy">{{ busy ? '正在保存…' : '保存设置' }}</button></form>
+  <div class="actions"><button type="button" :disabled="testing || busy || !settings.llmBaseUrl.trim() || !settings.llmModel.trim() || clear" @click="testConnection">{{ testing ? '正在测试…' : '测试连接' }}</button>
+  <button class="primary" :disabled="busy || testing">{{ busy ? '正在保存…' : '保存设置' }}</button></div></form>
 </main></template>

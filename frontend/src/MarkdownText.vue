@@ -8,6 +8,10 @@ import javascript from 'highlight.js/lib/languages/javascript'
 import sql from 'highlight.js/lib/languages/sql'
 import bash from 'highlight.js/lib/languages/bash'
 import json from 'highlight.js/lib/languages/json'
+import xml from 'highlight.js/lib/languages/xml'
+import yaml from 'highlight.js/lib/languages/yaml'
+import properties from 'highlight.js/lib/languages/properties'
+import cpp from 'highlight.js/lib/languages/cpp'
 import 'highlight.js/styles/github-dark.min.css'
 import { notify } from './workspace'
 
@@ -16,6 +20,11 @@ hljs.registerLanguage('javascript', javascript)
 hljs.registerLanguage('sql', sql)
 hljs.registerLanguage('bash', bash)
 hljs.registerLanguage('json', json)
+
+hljs.registerLanguage('xml', xml)
+hljs.registerLanguage('yaml', yaml)
+hljs.registerLanguage('properties', properties)
+hljs.registerLanguage('cpp', cpp)
 
 const props = defineProps<{ text: string; diagrams?: boolean }>()
 const content = ref<HTMLElement>()
@@ -54,7 +63,7 @@ watchPostEffect(onCleanup => {
   onCleanup(() => { current = false })
   const blocks = Array.from(view.querySelectorAll<HTMLElement>('pre code'))
   for (const block of blocks) {
-    if (props.diagrams && block.classList.contains('language-mermaid')) continue
+    if (block.classList.contains('language-mermaid')) continue
     const language = [...block.classList].find(name => name.startsWith('language-'))?.slice(9)
     if (!block.dataset.highlighted && language && hljs.getLanguage(language)) hljs.highlightElement(block)
     decorate(block, language || '')

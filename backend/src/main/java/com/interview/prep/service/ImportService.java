@@ -75,7 +75,11 @@ public class ImportService {
             if (questions.hasTitle(topic, input.title())) duplicates.add(input.title());
             else questions.insert(topic, input);
         }
-        return Map.of("importedCount", inputs.size() - duplicates.size(), "duplicateTitles", duplicates);
+        int count = inputs.size() - duplicates.size();
+        if (count == 0) {
+            mapper.update(null, new UpdateWrapper<ImportTask>().eq("id", id).set("status", "READY"));
+        }
+        return Map.of("importedCount", count, "duplicateTitles", duplicates);
     }
     /** 获取当前用户的任务。 */
     private ImportTask require(long id) { var task=mapper.selectById(id);if(task==null || task.userId!=1L) throw new IllegalArgumentException("导入任务不存在");return task; }

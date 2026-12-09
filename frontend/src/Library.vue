@@ -25,10 +25,15 @@ const duplicateRows = computed(() => {
   return review.value.map(row => {
     const title = row.title.trim()
     const duplicate = seen.has(title)
-    if (row.checked) seen.add(title)
+    seen.add(title)
     return duplicate
   })
 })
+/** 勾选每个新标题的第一项，跳过题库已有标题和同批重复项。 */
+function selectUnique() {
+  const duplicates = duplicateRows.value
+  review.value.forEach((row, index) => { row.checked = !duplicates[index] })
+}
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 let listRequest = 0
 const topics = ref<{topic: string}[]>([])
@@ -79,7 +84,10 @@ async function poll(id: number) {
     const result = await api<Task>('/imports/' + id)
     if (!active) return
     task.value = result
-    if (result.status === 'READY' && !review.value.length) review.value = result.previewQuestions.map(row => ({ ...row, checked: true }))
+    if (result.status === 'READY' && !review.value.length) {
+      review.value = result.previewQuestions.map(row => ({ ...row, checked: false }))
+      selectUnique()
+    }
     if (['PENDING','PARSING'].includes(result.status)) timer = setTimeout(() => void poll(id), 3500)
   } catch (problem) { notify(problem, true) }
 }
@@ -110,10 +118,15 @@ async function confirm() {
   busy.value = true
 
   try {
+    const excluded = review.value.filter((row, i) => !row.checked && duplicateRows.value[i]).length
     const result = await api<{importedCount: number; duplicateTitles?: string[]}>('/imports/' + task.value.taskId + '/confirm', 'POST', { questions: chosen.value.map(({ checked, ...row }) => row) })
-    const skipped = result.duplicateTitles?.length || 0
-    notify('已入库 ' + result.importedCount + ' 道题' + (skipped ? '，跳过 ' + skipped + ' 道重复题' : ''))
+    const skipped = excluded + (result.duplicateTitles?.length || 0)
+    notify('导入 ' + result.importedCount + ' 道，跳过 ' + skipped + ' 道重复题')
     await poll(task.value.taskId)
+    if (result.importedCount === 0) {
+      const conflicts = new Set(result.duplicateTitles)
+      review.value.forEach(row => { if (conflicts.has(row.title)) row.checked = false })
+    }
     topics.value = await loadTopics()
     await load(true)
   } catch (problem) { notify(problem, true) }
@@ -191,7 +204,7 @@ onUnmounted(() => { active = false; clearTimeout(timer); clearTimeout(searchTime
           <div class="progress" role="progressbar" aria-label="解析进度" :aria-valuenow="task.progress" aria-valuemin="0" aria-valuemax="100"><i :style="{ width: task.progress + '%' }"></i></div>
           <p v-if="task.errorMessage" class="warning">{{ task.errorMessage }}</p></div>
         <div v-if="task.status === 'READY'" class="proof">
-          <div class="section-title"><h3><ListChecks />校对候选题</h3><button class="primary" :disabled="busy || !chosen.length" @click="confirm">确认入库（{{ chosen.length }}）</button></div>
+          <div class="section-title"><h3><ListChecks />校对候选题</h3><div class="actions"><button :disabled="busy || !review.length" @click="selectUnique">全选非重复项</button><button class="primary" :disabled="busy || !chosen.length" @click="confirm">确认入库（{{ chosen.length }}）</button></div></div>
           <div v-if="review.length" class="proof-grid">
             <ul class="candidate-list"><li v-for="(row,i) in review" :key="i" :class="{ active: i === selected }">
               <input v-model="row.checked" type="checkbox" :aria-label="'勾选 ' + row.title">

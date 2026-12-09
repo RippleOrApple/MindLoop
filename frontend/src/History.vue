@@ -62,10 +62,11 @@ async function charts() {
       ],
     })
     masteryChart.setOption({
-      tooltip, grid:{ left:48,right:20,top:22,bottom:36 },
-      xAxis:{ type:'category', data:groups.map(row => row.topic) },
-      yAxis:{ type:'value', splitLine:gridLine, max:100,axisLabel:{ formatter:'{value}%' } },
-      series:[{ name:'掌握率',type:'bar',data:groups.map(row => row.masteryRate),color:'#4f46e5',barMaxWidth:48,itemStyle:{borderRadius:[6,6,0,0]} }],
+      tooltip, grid:{ left:8,right:18,top:14,bottom:8,containLabel:true },
+      xAxis:{ type:'value', splitLine:gridLine, min:0,max:100,axisLabel:{ formatter:'{value}%' } },
+      yAxis:{ type:'category', inverse:true, data:groups.map(row => row.topic),
+        axisLabel:{ interval:0, width:96, overflow:'truncate' } },
+      series:[{ name:'掌握率',type:'bar',data:groups.map(row => row.masteryRate),color:'#4f46e5',barMaxWidth:20,itemStyle:{borderRadius:[0,5,5,0]} }],
     })
     if (!observer) {
       observer = new ResizeObserver(() => { trendChart?.resize(); masteryChart?.resize() })
@@ -117,7 +118,7 @@ onUnmounted(() => { active = false; observer?.disconnect(); trendChart?.dispose(
     </div>
     <div class="chart-grid">
       <section class="panel"><h2><ChartSpline />练习趋势</h2><div ref="trendNode" class="chart" aria-label="每日平均分和作答量"></div></section>
-      <section class="panel"><h2>专题掌握率</h2><div ref="masteryNode" class="chart" aria-label="各专题掌握率"></div><p>按专题全部题目计算，最近一次作答达到 80 分视为掌握。</p></section>
+      <section class="panel"><h2>专题掌握率</h2><div ref="masteryNode" class="chart" :style="{ height: Math.max(245, topics.length * 33 + 60) + 'px' }" aria-label="各专题掌握率"></div><p>按专题全部题目计算，最近一次作答达到 80 分视为掌握。</p></section>
     </div>
     <section class="panel">
       <h2><List />作答记录</h2>

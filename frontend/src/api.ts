@@ -21,6 +21,7 @@ export async function chat(id: number, chatMode: string, message: string, delta:
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''
   let done = false
+  let remaining: number | undefined
   try {
     while (true) {
       const part = await reader.read()
@@ -34,11 +35,15 @@ export async function chat(id: number, chatMode: string, message: string, delta:
         if (!lines.length) continue
         const data = JSON.parse(lines.map(line => line.slice(5).trimStart()).join('\n'))
         if (name === 'delta') delta(data.content)
-        if (name === 'done') done = true
+        if (name === 'done') {
+          done = true
+          remaining = data.remainingSubQuestions
+        }
         if (name === 'error') throw new Error(data.message)
       }
     }
     if (!done) throw new Error('回复未接收完整，请重试')
+    return remaining
   } finally {
     await reader.cancel().catch(() => undefined)
     reader.releaseLock()

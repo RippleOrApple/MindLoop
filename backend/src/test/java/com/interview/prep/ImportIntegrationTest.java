@@ -35,7 +35,7 @@ class ImportIntegrationTest {
         when(llm.parse(anyString(),anyString())).thenReturn(List.of(candidate()));
     }
     /** 构造包含中文、代码块和子问题的候选题。 */
-    private ParsedQuestion candidate() { return new ParsedQuestion("内存管理","JVM · 内存管理","JVM 有哪些内存区域？","堆和栈\n```java\nint a = 1;\n```",List.of("哪些区域线程共享？"),List.of(),List.of("字节"),1); }
+    private ParsedQuestion candidate() { return new ParsedQuestion("内存管理","JVM · 内存管理","JVM 有哪些内存区域？","堆和栈\n```java\nint a = 1;\n```",List.of(" 哪些区域线程共享？ ", "", " "),List.of(),List.of("字节"),1); }
     /** 验证上传、预览、确认、题库查询、编辑及重复确认。 */
     @Test void importLifecycle() throws Exception {
         long id=imports.upload(new MockMultipartFile("file","JVM.md","text/markdown","# JVM\n## 1. 内存区域\n堆和栈".getBytes(StandardCharsets.UTF_8)),"JVM");
@@ -45,7 +45,8 @@ class ImportIntegrationTest {
         assertThatThrownBy(()->imports.confirm(id,List.of(candidate()))).isInstanceOf(IllegalArgumentException.class);
         var page=questions.list("JVM","内存",1,20); assertThat(page.get("total")).isEqualTo(1L);
         var q=questionMapper.selectList(null).get(0); assertThat(q.subQuestions).containsExactly("哪些区域线程共享？");
-        questions.update(q.id,new ParsedQuestion(null,null,"更新问题","更新答案",List.of("新追问"),null,null,null));
+        questions.update(q.id,new ParsedQuestion(null,null,"更新问题","更新答案",List.of(" 新追问 ", " "),null,null,null));
+        assertThat(questions.get(q.id).subQuestions).containsExactly("新追问");
         assertThat(questions.get(q.id).standardAnswer).isEqualTo("更新答案");
         assertThat(questions.topics()).hasSize(1);
         notes.save(q.id, "笔记");
@@ -71,6 +72,7 @@ class ImportIntegrationTest {
         assertThat(imports.get(id)).containsEntry("duplicateTitles", Set.of(candidate().title()));
         assertThat(imports.get(id).get("errorMessage").toString()).contains("1–5");
         assertThat(imports.confirm(id,List.of(candidate()))).containsEntry("importedCount", 0);
+        assertThat(imports.get(id)).containsEntry("status", "READY");
 
         when(llm.parsePdf(anyString(), eq("JVM"), eq(6), eq(7))).thenThrow(new IllegalArgumentException());
         long failed = imports.upload(file,"JVM");
@@ -109,21 +111,27 @@ class ImportIntegrationTest {
         long questionId = ((Number) next.get("id")).longValue();
         assertThat(questions.next("RANDOM", null, List.of(questionId), false)).isNull();
         when(llm.grade(anyString(), eq("可以运行字节码"))).thenReturn(new DeepSeekClient.Grade(
-            80, List.of("字节码"), List.of("运行时结构"), "回答准确", "JIT 有什么作用？"));
-        when(llm.streamChat(anyList())).thenReturn(reactor.core.publisher.Flux.just("准确。"));
+            80, List.of("字节码"), List.of("运行时结构"), "回答准确", "即时编译在这里扮演什么角色?", List.of(1)));
+        when(llm.streamChat(anyList(), eq(true))).thenReturn(reactor.core.publisher.Flux.just("[", "[0]", "]字节码怎么理解?"));
+        when(llm.streamChat(anyList(), eq(false))).thenReturn(reactor.core.publisher.Flux.just("导师讲解。"));
         var grade = practice.evaluate(questionId, "TOPIC", "可以运行字节码");
         long session = ((Number) grade.get("sessionId")).longValue();
-        assertThat(grade.get("nextProbeQuestion")).isEqualTo("JIT 有什么作用？");
+        assertThat(grade.get("nextProbeQuestion")).isEqualTo("即时编译在这里扮演什么角色?");
+        assertThat(grade).containsEntry("remainingSubQuestions", 1L);
         var events = practice.chat(session, "INTERVIEWER", "编译产物").collectList().block();
         assertThat(events).extracting(org.springframework.http.codec.ServerSentEvent::event)
             .containsExactly("delta", "done");
-        assertThat(events.get(0).data()).containsEntry("content", "准确。");
-        verify(llm).streamChat(argThat(prompt -> prompt.get(0).get("content").contains("候选追问：[字节码是什么？]")
-            && prompt.stream().anyMatch(row -> row.get("content").contains("可以运行字节码"))));
+        assertThat(events.get(0).data()).containsEntry("content", "字节码怎么理解?");
+        assertThat(events.get(1).data()).containsEntry("remainingSubQuestions", 0L);
+        verify(llm).streamChat(argThat(prompt -> prompt.get(0).get("content").contains("候选追问：\n[0] 字节码是什么？")
+            && prompt.stream().anyMatch(row -> row.get("content").contains("可以运行字节码"))), eq(true));
         var tutor = practice.chat(session, "TUTOR", "请举例").collectList().block();
+        verify(llm).streamChat(argThat(prompt -> prompt.stream().anyMatch(row -> row.get("content").equals("[面试官]字节码怎么理解?"))
+            && prompt.stream().anyMatch(row -> row.get("content").equals("[学员]编译产物"))), eq(false));
+        assertThat(tutor.get(1).data()).containsEntry("remainingSubQuestions", 0L);
         assertThat(tutor).extracting(org.springframework.http.codec.ServerSentEvent::event).containsExactly("delta", "done");
         assertThat((List<?>) practice.history(session).get("messages")).hasSize(5);
-        when(llm.streamChat(anyList())).thenReturn(reactor.core.publisher.Flux.error(new IllegalStateException()));
+        when(llm.streamChat(anyList(), anyBoolean())).thenReturn(reactor.core.publisher.Flux.error(new IllegalStateException()));
         var failed = practice.chat(session, "INTERVIEWER", "重试前的答案").collectList().block();
         assertThat(failed).extracting(org.springframework.http.codec.ServerSentEvent::event).containsExactly("error");
         assertThat((List<?>) practice.history(session).get("messages")).hasSize(5);
@@ -136,7 +144,7 @@ class ImportIntegrationTest {
         notes.save(id, "堆在线程之间共享");
         assertThat(notes.append(id, "虚拟机栈是线程私有的")).containsEntry("knowledgePoints", "堆在线程之间共享\n\n- 虚拟机栈是线程私有的");
         assertThat(questions.next("RECALL", null, List.of(), false)).containsEntry("id", id);
-        when(llm.grade(anyString(), anyString())).thenReturn(new DeepSeekClient.Grade(92,List.of(),List.of(),"准确",""));
+        when(llm.grade(anyString(), anyString())).thenReturn(new DeepSeekClient.Grade(92,List.of(),List.of(),"准确","", List.of()));
         practiceService.evaluate(id, "RECALL", "回答");
         assertThat(notes.get(id)).containsEntry("lastScore", 92).containsEntry("intervalDays", 1).containsEntry("repetitions", 1);
         assertThat(questions.next("RECALL", null, List.of(), false)).isNull();
@@ -146,7 +154,7 @@ class ImportIntegrationTest {
         assertThat(((List<?>) stats.trend(7,"JVM").data())).hasSize(7);
         assertThat(stats.topics().data().toString()).contains("masteryRate=100");
         assertThat(stats.history("JVM","RECALL",90,100,1,20).data().toString()).contains("total=1");
-        when(llm.grade(anyString(), anyString())).thenReturn(new DeepSeekClient.Grade(65,List.of(),List.of(),"待补充",""));
+        when(llm.grade(anyString(), anyString())).thenReturn(new DeepSeekClient.Grade(65,List.of(),List.of(),"待补充","", List.of()));
         practiceService.evaluate(id, "RANDOM", "回答");
         assertThat(notes.get(id)).containsEntry("lastScore", 65).containsEntry("repetitions", 0);
         assertThat(stats.topics().data().toString()).contains("masteryRate=0");

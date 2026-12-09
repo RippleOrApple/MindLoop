@@ -82,7 +82,7 @@ public class QuestionService {
     @org.springframework.transaction.annotation.Transactional
     public Question update(long id,ParsedQuestion input) {
         var q=get(id); q.title=input.title(); q.standardAnswer=input.standardAnswer();
-        q.subQuestions=empty(input.subQuestions()); q.updatedAt=java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)
+        q.subQuestions=cleanProbes(input.subQuestions()); q.updatedAt=java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)
             .format(java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss"));
         mapper.updateById(q); return q;
     }
@@ -90,8 +90,12 @@ public class QuestionService {
     public void insert(String topic, ParsedQuestion p) {
         var q=new Question(); q.userId=1L; q.topic=topic; q.chapter=p.chapter()==null?"":p.chapter();
         q.source=p.source()==null || p.source().isBlank() ? (q.chapter.isBlank() ? topic : topic+" · "+q.chapter) : p.source(); q.title=p.title().strip(); q.standardAnswer=p.standardAnswer();
-        q.subQuestions=empty(p.subQuestions()); q.imageCaptions=empty(p.imageCaptions()); q.companyTags=empty(p.companyTags());
+        q.subQuestions=cleanProbes(p.subQuestions()); q.imageCaptions=empty(p.imageCaptions()); q.companyTags=empty(p.companyTags());
         q.frequency=p.frequency()==null?1:p.frequency(); mapper.insert(q);
+    }
+    /** 入库和编辑统一清理追问中的空行与多余空白。 */
+    private List<String> cleanProbes(List<String> list) {
+        return empty(list).stream().filter(Objects::nonNull).map(String::strip).filter(text -> !text.isEmpty()).distinct().toList();
     }
     /** 统一未提供的列表字段。 */
     private List<String> empty(List<String> list) { return list==null?List.of():list; }

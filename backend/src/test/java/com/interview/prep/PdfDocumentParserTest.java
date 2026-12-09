@@ -37,6 +37,25 @@ class PdfDocumentParserTest {
         });
         assertThat(new PdfDocumentParser(llm).parse(file,"JVM",888888,p->{}).questions()).hasSize(1);
     }
+    /** 鉴权或余额错误只请求一次，并指明未处理范围。 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {401, 402, 403, 404})
+    void stopsOnConfigurationFailure(int status) throws Exception {
+        Path file = temp.resolve("config.pdf");
+        try (var doc = new PDDocument()) {
+            for (int page = 0; page < 12; page++) doc.addPage(new PDPage());
+            doc.save(file.toFile());
+        }
+        var llm = mock(DeepSeekClient.class);
+        var failure = org.springframework.web.reactive.function.client.WebClientResponseException.create(
+            status, "error", org.springframework.http.HttpHeaders.EMPTY, null, null);
+        when(llm.parsePdf(anyString(), anyString(), anyInt(), anyInt())).thenThrow(failure);
+        assertThatThrownBy(() -> new PdfDocumentParser(llm).parse(file, "JVM", 888890, progress -> {}))
+            .hasMessageContaining("HTTP " + status).hasMessageContaining("6–12（已停止，未解析）");
+        verify(llm).parsePdf(anyString(), eq("JVM"), eq(1), eq(5));
+        verifyNoMoreInteractions(llm);
+    }
+
     /** 验证 12 页资料的三段归属范围、重叠页和末段边界。 */
     @Test void assignsEachQuestionToOneWindow() throws Exception {
         Path file = temp.resolve("windows.pdf");
@@ -51,7 +70,7 @@ class PdfDocumentParserTest {
         when(llm.parsePdf(anyString(), eq("JVM"), eq(1), eq(5))).thenReturn(List.of(sample));
         when(llm.parsePdf(anyString(), eq("JVM"), eq(11), eq(12))).thenReturn(List.of(sample));
         var result = parser.parse(file, "JVM", 888889, progress -> {});
-        assertThat(result.failedPages()).containsExactly("6–10");
+        assertThat(result.failedPages()).containsExactly("6–10（资料或模型返回格式有误）");
         assertThat(result.questions()).hasSize(2);
         var order = inOrder(llm);
         order.verify(llm).parsePdf(argThat(text -> text.contains("第7页") && !text.contains("第8页")), eq("JVM"), eq(1), eq(5));

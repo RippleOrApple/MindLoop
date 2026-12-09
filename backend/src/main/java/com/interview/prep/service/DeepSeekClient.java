@@ -61,7 +61,7 @@ public class DeepSeekClient {
             返回 JSON 对象，包含 score（0 至 100 的整数）、matched_points（字符串数组）、
             missed_points（字符串数组）、comment（中文点评）、next_probe_question（中文追问或空字符串）。
             """ + context;
-        Grade result = mapper.readValue(completion(answer, prompt), Grade.class);
+        Grade result = mapper.readValue(completion(answer, prompt, true), Grade.class);
         if (result.score() == null || result.score() < 0 || result.score() > 100
             || result.matchedPoints() == null || result.missedPoints() == null || result.comment() == null) {
             throw new java.io.IOException("模型返回的评分格式不完整");
@@ -73,19 +73,20 @@ public class DeepSeekClient {
         @com.fasterxml.jackson.annotation.JsonProperty("matched_points") List<String> matchedPoints,
         @com.fasterxml.jackson.annotation.JsonProperty("missed_points") List<String> missedPoints,
         String comment,
-        @com.fasterxml.jackson.annotation.JsonProperty("next_probe_question") String nextProbeQuestion) {}
+        @com.fasterxml.jackson.annotation.JsonProperty("next_probe_question") String nextProbeQuestion,
+        @com.fasterxml.jackson.annotation.JsonProperty("covered_probe_ids") List<Integer> coveredProbeIds) {}
 
     /** 转发模型返回的正文片段，遇到截断时停止并报告失败。 */
-    public reactor.core.publisher.Flux<String> streamChat(List<Map<String,String>> messages) {
-        return reactor.core.publisher.Flux.defer(() -> streamConfigured(messages));
+    public reactor.core.publisher.Flux<String> streamChat(List<Map<String,String>> messages, boolean interviewer) {
+        return reactor.core.publisher.Flux.defer(() -> streamConfigured(messages, interviewer));
     }
 
     /** 使用当前模型和风格建立 SSE 请求。 */
-    private reactor.core.publisher.Flux<String> streamConfigured(List<Map<String,String>> messages) {
+    private reactor.core.publisher.Flux<String> streamConfigured(List<Map<String,String>> messages, boolean interviewer) {
         try {
             var config = requireConnection();
             var styled = new ArrayList<>(messages);
-            if (!styled.isEmpty() && styled.get(0).get("content").startsWith("你是面试官")) {
+            if (interviewer) {
                 styled.set(0, Map.of("role","system","content",styled.get(0).get("content")+"\n"+style(config.style())));
             }
             return client.post().uri(endpoint(config))
@@ -115,15 +116,15 @@ public class DeepSeekClient {
 
     /** 请求结构化结果并验证题目数组。 */
     private JsonNode requestQuestions(String text, String prompt) throws Exception {
-        JsonNode questions = mapper.readTree(completion(text, prompt)).path("questions");
+        JsonNode questions = mapper.readTree(completion(text, prompt, false)).path("questions");
         if (!questions.isArray()) throw new java.io.IOException("模型未返回有效题目列表");
         return questions;
     }
 
     /** 读取模型的完整 JSON 文本。 */
-    private String completion(String text, String prompt) throws Exception {
+    private String completion(String text, String prompt, boolean interviewer) throws Exception {
         var config = requireConnection();
-        if (prompt.startsWith("你是技术面试官")) prompt += "\n" + style(config.style());
+        if (interviewer) prompt += "\n" + style(config.style());
         JsonNode response = client.post().uri(endpoint(config)).headers(h -> h.setBearerAuth(config.apiKey()))
             .bodyValue(Map.of("model", config.model(), "response_format", Map.of("type", "json_object"), "messages",
                 List.of(Map.of("role", "system", "content", prompt), Map.of("role", "user", "content", text))))
@@ -136,9 +137,33 @@ public class DeepSeekClient {
     }
     /** 检查模型密钥是否已配置。 */
     private ModelSettings.Connection requireConnection() throws Exception {
-        var config = settings.connection();
-        if (config.apiKey() == null) throw new IllegalArgumentException("请先在系统设置中配置模型密钥");
-        return config;
+        try {
+            var config = settings.connection();
+            if (config.apiKey() != null && !config.apiKey().isBlank()) return config;
+        } catch (Exception invalid) {
+            throw new ConfigurationException();
+        }
+        throw new ConfigurationException();
+    }
+
+    static class ConfigurationException extends IllegalArgumentException {
+        /** 提供不含密钥或解密细节的配置错误。 */
+        ConfigurationException() { super("模型配置不可用，请检查密钥和接口设置"); }
+    }
+
+    /** 使用表单中的模型发送简短请求，验证连接，不写入设置。 */
+    public void testConnection(String url, String model, String key, boolean clear) throws Exception {
+        var config = settings.preview(url, model, key, clear);
+        JsonNode response;
+        try {
+            response = client.post().uri(endpoint(config)).headers(h -> h.setBearerAuth(config.apiKey()))
+                .bodyValue(Map.of("model", config.model(), "messages", List.of(Map.of("role", "user", "content", "仅回复 OK"))))
+                .retrieve().bodyToMono(JsonNode.class).block(Duration.ofSeconds(25));
+        } catch (RuntimeException failure) {
+            throw new IllegalArgumentException(ModelFailure.from(failure).reason());
+        }
+        if (response == null || response.path("choices").path(0).path("message").path("content").asText("").isBlank())
+            throw new IllegalArgumentException("接口已响应，但模型没有返回有效回复");
     }
 
     /** 将配置中的基础地址转换为对话接口地址。 */

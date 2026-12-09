@@ -81,7 +81,7 @@ label.check { display: flex; font-weight: 500; }
 .question > h2 { display: block; margin: 1.2rem 0 1.6rem; font-size: clamp(1.35rem, 2.4vw, 1.8rem); line-height: 1.5; }
 .response { padding-top: 1.15rem; border-top: 1px solid var(--line); }
 .response textarea, .chat-form textarea { margin: .5rem 0 .8rem; }
-.review { position: sticky; top: 85px; }
+.review { position: sticky; top: 85px; max-height: calc(100dvh - 104px); overflow-y: auto; }
 .side-tabs { width: 100%; margin-bottom: 1.1rem; }
 .side-tabs button { flex: 1; }
 .spoiler, .empty { text-align: center; display: grid; justify-items: center; align-content: center; gap: .7rem; }
@@ -215,7 +215,7 @@ body:has(dialog[open]) { overflow: hidden; }
   .nav-tabs .lucide { width: .95rem; height: .95rem; }
   .due-pill { grid-column: 2; grid-row: 1; }
   .columns, .chart-grid, .points-grid, .field-pair, .import-form, .proof-grid, .styles { grid-template-columns: minmax(0,1fr); }
-  .review { position: static; }
+  .review { position: static; max-height: none; overflow-y: visible; }
   .workspace { margin-top: 1.4rem; }
   .toolbar-end { margin-left: 0; }
   .segment button { padding-inline: .55rem; }
