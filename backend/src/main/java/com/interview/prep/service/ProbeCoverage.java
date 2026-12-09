@@ -2,11 +2,14 @@ package com.interview.prep.service;
 
 import java.text.Normalizer;
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /** 管理本轮候选编号，并从流式回复中剥离覆盖标记。 */
 final class ProbeCoverage {
+    private static final Pattern NUMBER = Pattern.compile("\\d+");
+    private static final int PREFIX_LIMIT = 64;
     private final List<String> candidates;
     final Set<String> covered;
     private final StringBuilder prefix = new StringBuilder();
@@ -48,23 +51,29 @@ final class ProbeCoverage {
     String body(String token) {
         if (!readingPrefix) return token;
         prefix.append(token);
-        String value = prefix.toString().stripLeading();
-        if (value.isEmpty() || value.equals("[")) return "";
-        if (value.startsWith("[[")) {
-            int end = value.indexOf("]]", 2);
-            if (end < 0 && value.length() < 4096) return "";
-            if (end < 0) throw new IllegalStateException("追问编号格式无效");
-            String numbers = value.substring(2, end).strip();
-            if (!numbers.isEmpty()) {
-                for (String number : numbers.split(",")) mark(Integer.valueOf(number.strip()));
+        String raw = prefix.toString();
+        String value = raw.stripLeading();
+        int end = raw.indexOf("]]");
+        int newline = raw.indexOf('\n');
+        if (value.startsWith("[[") && end >= 0 && end + 2 <= PREFIX_LIMIT && (newline < 0 || end < newline)) {
+            var numbers = NUMBER.matcher(raw.substring(raw.indexOf("[[") + 2, end));
+            while (numbers.find()) {
+                try { mark(Integer.parseInt(numbers.group())); }
+                catch (NumberFormatException ignored) { /* 超出整数范围的编号不对应任何候选。 */ }
             }
-            value = value.substring(end + 2).stripLeading();
-        } else {
-            value = prefix.toString();
+            finish();
+            return raw.substring(end + 2).stripLeading();
         }
+        if (raw.length() <= PREFIX_LIMIT && newline < 0 && (value.isEmpty() || value.equals("[") || value.startsWith("[["))) return "";
+        return finish();
+    }
+
+    /** 未读到完整标记时，把缓存原样交还给正文。 */
+    String finish() {
+        String text = prefix.toString();
         readingPrefix = false;
         prefix.setLength(0);
-        return value;
+        return text;
     }
 
     /** 计算本轮结束后仍未覆盖的题数。 */

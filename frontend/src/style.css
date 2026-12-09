@@ -178,7 +178,7 @@ label.check { display: flex; font-weight: 500; }
 .chart { width: 100%; height: 245px; }
 .chart-grid p { color: var(--muted); font-size: .83rem; }
 .settings { max-width: 920px; }
-.settings form > .primary { margin-top: 1.2rem; }
+.settings form > .actions { margin-top: 1.2rem; }
 .input-action { margin: .4rem 0; }
 .input-action input { padding-right: 3rem; }
 .input-action button { position: absolute; right: .25rem; padding: .25rem .5rem; min-height: 2rem; border: 0; }

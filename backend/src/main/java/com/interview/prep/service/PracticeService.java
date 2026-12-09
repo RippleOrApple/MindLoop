@@ -131,7 +131,8 @@ public class PracticeService {
         prompt.add(Map.of("role", "user", "content", message));
         StringBuilder answer = new StringBuilder();
         return llm.streamChat(prompt, interviewer)
-            .map(token -> interviewer ? coverage.body(token) : token).filter(token -> !token.isEmpty()).map(token -> {
+            .map(token -> interviewer ? coverage.body(token) : token)
+            .concatWith(Mono.fromSupplier(coverage::finish)).filter(token -> !token.isEmpty()).map(token -> {
             answer.append(token);
             return event("delta", Map.of("content", token));
         }).concatWith(Mono.fromCallable(() -> {

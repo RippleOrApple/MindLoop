@@ -321,7 +321,7 @@ onBeforeUnmount(() => { active = false; requestNumber++; clearTimeout(timer) })
           <h2>{{ question.title }}</h2>
           <form class="response" @submit.prevent="evaluate">
             <label for="answer">我的回答</label>
-            <textarea id="answer" v-model="answer" rows="7" placeholder="先说结论，再展开关键点…" :disabled="!!grade || !!busy" @keydown.ctrl.enter.prevent="evaluate"></textarea>
+            <textarea id="answer" v-model="answer" rows="7" placeholder="先说结论，再展开关键点…" :disabled="!!grade || !!busy" @keydown.ctrl.enter.prevent="evaluate" @keydown.meta.enter.prevent="evaluate"></textarea>
             <div class="section-title"><small>{{ answer.length }} 字</small><div class="actions"><small v-if="!grade" class="shortcut"><Keyboard /> Ctrl + Enter</small>
               <button v-if="!grade" class="primary" :disabled="!!busy || !answer.trim()">{{ busy === 'grade' ? '正在评分…' : '提交评分' }}<ArrowRight /></button></div></div>
           </form>
@@ -346,7 +346,7 @@ onBeforeUnmount(() => { active = false; requestNumber++; clearTimeout(timer) })
               <button v-if="message.role === 'ASSISTANT' && message.content" class="text-btn" :disabled="!!busy" @click="appendNote(message.content)"><Plus />存笔记</button></div>
             <MarkdownText :text="message.content || '正在生成…'" :diagrams="!(busy === 'chat' && i === messages.length - 1)" /></div><div ref="lastMessage"></div>
           <form class="chat-form" @submit.prevent="send()"><label for="chat">{{ chatMode === 'TUTOR' ? '你的问题' : '你的追问回答' }}</label>
-            <textarea id="chat" v-model="draft" rows="3" :disabled="!!busy" @keydown.ctrl.enter.prevent="send()"></textarea><div class="actions"><button class="primary" :disabled="!!busy || !draft.trim()"><Send />{{ busy === 'chat' ? '正在回复…' : '发送' }}</button>
+            <textarea id="chat" v-model="draft" rows="3" :disabled="!!busy" @keydown.ctrl.enter.prevent="send()" @keydown.meta.enter.prevent="send()"></textarea><div class="actions"><button class="primary" :disabled="!!busy || !draft.trim()"><Send />{{ busy === 'chat' ? '正在回复…' : '发送' }}</button>
               <button v-if="chatMode === 'INTERVIEWER'" type="button" :disabled="!!busy || !!draft.trim() || remaining === 0" @click="send('请继续追问下一个尚未覆盖的问题。')">继续追问下一题</button></div></form>
         </section>
       </div>

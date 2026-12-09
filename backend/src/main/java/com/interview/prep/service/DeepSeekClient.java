@@ -157,7 +157,7 @@ public class DeepSeekClient {
         JsonNode response;
         try {
             response = client.post().uri(endpoint(config)).headers(h -> h.setBearerAuth(config.apiKey()))
-                .bodyValue(Map.of("model", config.model(), "messages", List.of(Map.of("role", "user", "content", "仅回复 OK"))))
+                .bodyValue(Map.of("model", config.model(), "max_tokens", 16, "messages", List.of(Map.of("role", "user", "content", "仅回复 OK"))))
                 .retrieve().bodyToMono(JsonNode.class).block(Duration.ofSeconds(25));
         } catch (RuntimeException failure) {
             throw new IllegalArgumentException(ModelFailure.from(failure).reason());
