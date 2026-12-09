@@ -1,0 +1,25 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: deploy/backend.Dockerfile
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      CMD_API_KEY: ${CMD_API_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.commandcode.ai/provider/v1}
+      LLM_MODEL: ${LLM_MODEL:-deepseek/deepseek-v4.1-flash}
+      MINDLOOP_MASTER_KEY: ${MINDLOOP_MASTER_KEY:-}
+    volumes:
+      - mindloop-data:/app/data
+  frontend:
+    build:
+      context: .
+      dockerfile: deploy/frontend.Dockerfile
+    ports:
+      - '127.0.0.1:${MINDLOOP_PORT:-5173}:80'
+    depends_on:
+      - backend
+
+volumes:
+  mindloop-data:

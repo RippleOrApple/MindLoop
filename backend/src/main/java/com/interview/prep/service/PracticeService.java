@@ -1,0 +1,177 @@
+package com.interview.prep.service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.interview.prep.domain.Question;
+import org.springframework.http.codec.ServerSentEvent;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+@Service
+public class PracticeService {
+    private final QuestionService questions;
+    private final DeepSeekClient llm;
+    private final JdbcTemplate db;
+    private final TransactionTemplate transaction;
+    private final ObjectMapper json;
+    private final NoteService notes;
+    private final String lastIdSql;
+    private final Set<Long> activeChats = ConcurrentHashMap.newKeySet();
+
+    /** 注入题库、模型和会话存储。 */
+    public PracticeService(QuestionService questions, DeepSeekClient llm, JdbcTemplate db,
+                           TransactionTemplate transaction, ObjectMapper json, NoteService notes,
+                           @org.springframework.beans.factory.annotation.Value("${mindloop.mysql:false}") boolean mysql) {
+        this.questions = questions;
+        this.llm = llm;
+        this.db = db;
+        this.transaction = transaction;
+        this.json = json;
+        this.notes = notes;
+        this.lastIdSql = mysql ? "SELECT LAST_INSERT_ID()" : "SELECT last_insert_rowid()";
+    }
+
+    /** 评分成功后保存作答和首次追问。 */
+    public Map<String,Object> evaluate(long questionId, String mode, String answer) throws Exception {
+        if (!"RANDOM".equals(mode) && !"TOPIC".equals(mode) && !"RECALL".equals(mode)) {
+            throw new IllegalArgumentException("请选择练习模式");
+        }
+        Question question = questions.get(questionId);
+        var grade = llm.grade(context(question), answer);
+        var probes = probes(question);
+        String first = probes.isEmpty()
+            ? java.util.Objects.toString(grade.nextProbeQuestion(), "") : probes.get(0);
+        String matched = json.writeValueAsString(grade.matchedPoints());
+        String missed = json.writeValueAsString(grade.missedPoints());
+        Long id = transaction.execute(status -> {
+            db.update("""
+                INSERT INTO practice_session (user_id,question_id,topic,mode,user_answer,score,matched_points,missed_points,ai_comment)
+                VALUES (1,?,?,?,?,?,?,?,?)
+                """, questionId, question.topic, mode, answer, grade.score(), matched, missed, grade.comment());
+            Long saved = db.queryForObject(lastIdSql, Long.class);
+            notes.schedule(question, grade.score(), "RECALL".equals(mode));
+            if (!first.isBlank()) saveMessage(saved, "ASSISTANT", "INTERVIEWER", first);
+            return saved;
+        });
+        return Map.of("sessionId", id, "score", grade.score(), "matchedPoints", grade.matchedPoints(),
+            "missedPoints", grade.missedPoints(), "comment", grade.comment(), "nextProbeQuestion", first);
+    }
+
+    /** 读取当前用户的会话和按顺序保存的追问消息。 */
+    public Map<String,Object> history(long id) throws Exception {
+        var session = session(id);
+        session.put("matchedPoints", json.readTree((String) session.get("matchedPoints")));
+        session.put("missedPoints", json.readTree((String) session.get("missedPoints")));
+        return Map.of("session", session, "messages", messages(id));
+    }
+
+    /** 按指定模式流式回复，收到完整回答后保存本轮对话。 */
+    public Flux<ServerSentEvent<Map<String,Object>>> chat(long id, String mode, String message) {
+        if (!"INTERVIEWER".equals(mode) && !"TUTOR".equals(mode)) {
+            throw new IllegalArgumentException("请选择面试官追问或自由解惑");
+        }
+        var session = session(id);
+        var question = questions.get(((Number) session.get("questionId")).longValue());
+        return Flux.defer(() -> {
+            if (!activeChats.add(id)) {
+                return Flux.just(event("error", Map.of("message", "上一条回复正在生成")));
+            }
+            return Flux.defer(() -> reply(id, mode, message, session, question))
+                .subscribeOn(Schedulers.boundedElastic())
+                .onErrorResume(error -> Flux.just(event("error", Map.of("message", "回复生成失败，请重试"))))
+                .doFinally(signal -> activeChats.remove(id));
+        });
+    }
+
+    /** 组装上下文，并按题库追问顺序附上下一个问题。 */
+    private Flux<ServerSentEvent<Map<String,Object>>> reply(long id, String mode, String message,
+                                                            Map<String,Object> session, Question question) {
+        var history = messages(id);
+        var probes = probes(question);
+        boolean interviewer = "INTERVIEWER".equals(mode);
+        long asked = history.stream()
+            .filter(row -> "INTERVIEWER".equals(row.get("chatMode")) && "ASSISTANT".equals(row.get("role"))).count();
+        String next = interviewer && asked < probes.size() ? probes.get((int) asked) : "";
+        int remaining = Math.max(0, probes.size() - (int) asked - (next.isEmpty() ? 0 : 1));
+        String instruction = interviewer
+            ? "你是面试官。用中文简要点评当前回答的准确点和遗漏点。仅点评，本轮后续问题由系统添加。"
+            : "你是技术导师。用中文直接回答用户的疑问，可以举小例子。";
+        var prompt = new ArrayList<Map<String,String>>();
+        prompt.add(Map.of("role", "system", "content", instruction + "\n" + context(question)));
+        prompt.add(Map.of("role", "user", "content", "首次作答：" + session.get("userAnswer")));
+        for (var row : history) {
+            if (mode.equals(row.get("chatMode"))) {
+                prompt.add(Map.of("role", row.get("role").toString().toLowerCase(java.util.Locale.ROOT),
+                    "content", row.get("content").toString()));
+            }
+        }
+        prompt.add(Map.of("role", "user", "content", message));
+        StringBuilder answer = new StringBuilder();
+        String suffix = interviewer ? (next.isEmpty() ? "\n\n本题追问结束，可以进入下一题。" : "\n\n接下来：" + next) : "";
+        var tokens = llm.streamChat(prompt);
+        if (!suffix.isEmpty()) tokens = tokens.concatWith(Flux.just(suffix));
+        return tokens.map(token -> {
+            answer.append(token);
+            return event("delta", Map.of("content", token));
+        }).concatWith(Mono.fromCallable(() -> {
+            if (answer.toString().isBlank() || answer.toString().equals(suffix)) {
+                throw new IllegalStateException("模型回复为空");
+            }
+            Long messageId = transaction.execute(status -> {
+                saveMessage(id, "USER", mode, message);
+                return saveMessage(id, "ASSISTANT", mode, answer.toString());
+            });
+            return event("done", Map.of("messageId", messageId, "remainingSubQuestions", remaining));
+        }).subscribeOn(Schedulers.boundedElastic()));
+    }
+
+    /** 读取当前用户的会话，拒绝不存在的记录。 */
+    private Map<String,Object> session(long id) {
+        var rows = db.queryForList("""
+            SELECT id,question_id AS questionId,topic,mode,user_answer AS userAnswer,score,
+                matched_points AS matchedPoints,missed_points AS missedPoints,ai_comment AS comment,
+                created_at AS createdAt FROM practice_session WHERE user_id=1 AND id=?
+            """, id);
+        if (rows.isEmpty()) throw new IllegalArgumentException("练习记录不存在");
+        return rows.get(0);
+    }
+
+    /** 读取按发送顺序排列的对话消息。 */
+    private List<Map<String,Object>> messages(long id) {
+        return db.queryForList("""
+            SELECT id,role,chat_mode AS chatMode,content,created_at AS createdAt
+            FROM practice_message WHERE session_id=? ORDER BY id
+            """, id);
+    }
+
+    /** 写入一条消息并返回编号。 */
+    private Long saveMessage(long id, String role, String mode, String content) {
+        db.update("INSERT INTO practice_message (session_id,role,chat_mode,content) VALUES (?,?,?,?)", id, role, mode, content);
+        return db.queryForObject(lastIdSql, Long.class);
+    }
+
+    /** 清理空白或重复的追问。 */
+    private List<String> probes(Question question) {
+        return question.subQuestions.stream().filter(text -> text != null && !text.isBlank()).distinct().toList();
+    }
+
+    /** 提供题干和评分时可参考的知识。 */
+    private String context(Question question) {
+        return "\n题目：" + question.title + "\n标准答案：" + question.standardAnswer
+            + "\n图片要点：" + String.join("、", question.imageCaptions);
+    }
+
+    /** 构造前端可按名称消费的 SSE 事件。 */
+    private ServerSentEvent<Map<String,Object>> event(String name, Map<String,Object> data) {
+        return ServerSentEvent.builder(data).event(name).build();
+    }
+}

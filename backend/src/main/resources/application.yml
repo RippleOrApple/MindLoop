@@ -1,0 +1,28 @@
+server:
+  address: 127.0.0.1
+  port: 8080
+spring:
+  mvc:
+    async:
+      request-timeout: 240s
+  datasource:
+    url: jdbc:sqlite:./data/interview.db
+    driver-class-name: org.sqlite.JDBC
+    hikari:
+      maximum-pool-size: 1
+      connection-init-sql: PRAGMA foreign_keys=ON
+  flyway:
+    locations: classpath:db/migration
+  servlet:
+    multipart:
+      max-file-size: 100MB
+      max-request-size: 100MB
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+mindloop:
+  llm-base-url: ${LLM_BASE_URL:https://api.commandcode.ai/provider/v1}
+  llm-model: ${LLM_MODEL:deepseek/deepseek-v4.1-flash}

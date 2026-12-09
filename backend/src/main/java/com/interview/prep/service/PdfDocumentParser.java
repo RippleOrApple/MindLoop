@@ -1,0 +1,101 @@
+package com.interview.prep.service;
+import com.interview.prep.domain.ParsedQuestion;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.*;
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
+import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
+import org.apache.pdfbox.text.PDFTextStripper;
+import org.springframework.stereotype.Component;
+import javax.imageio.ImageIO;
+import java.nio.file.*;
+import java.util.*;
+import java.util.function.IntConsumer;
+@Component
+public class PdfDocumentParser implements DocumentParser {
+    private final DeepSeekClient llm;
+    /** 注入 PDF 文本清洗客户端。 */
+    public PdfDocumentParser(DeepSeekClient llm) { this.llm=llm; }
+    /** 支持 PDF 文件。 */
+    public boolean supports(String extension) { return extension.equals("pdf"); }
+    private static final int MAIN_PAGES = 5;
+    private static final int CONTEXT_PAGES = 2;
+
+    /** 每批抽取五页内开始的题目，后两页只供补全跨页答案。 */
+    public List<ParsedQuestion> parse(Path file,String topic,long taskId,IntConsumer progress) throws Exception {
+        Path directory = Path.of("data/assets/images", Long.toString(taskId));
+        Files.createDirectories(directory);
+        List<ParsedQuestion> result = new ArrayList<>();
+        Map<Integer,String> pages = new HashMap<>();
+        try (PDDocument pdf = Loader.loadPDF(file.toFile())) {
+            PDFTextStripper stripper = new PDFTextStripper();
+            stripper.setSortByPosition(true);
+            int total = pdf.getNumberOfPages();
+            for (int first = 1; first <= total; first += MAIN_PAGES) {
+                int last = Math.min(first + MAIN_PAGES - 1, total);
+                int contextEnd = Math.min(last + CONTEXT_PAGES, total);
+                StringBuilder chunk = new StringBuilder();
+                for (int page = first; page <= contextEnd; page++) {
+                    if (!pages.containsKey(page)) {
+                        pages.put(page, readPage(pdf, stripper, directory, taskId, page));
+                    }
+                    chunk.append(pages.get(page));
+                }
+                result.addAll(parseWindow(chunk.toString(), topic, first, last));
+                for (int page = first; page <= last; page++) pages.remove(page);
+                progress.accept(10 + 85 * last / total);
+            }
+        }
+        return result;
+    }
+
+    /** 只重试当前切片一次，失败时指明页码及异常类别。 */
+    private List<ParsedQuestion> parseWindow(String text, String topic, int first, int last) throws Exception {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return llm.parsePdf(text, topic, first, last);
+            } catch (Exception e) {
+                boolean retryable = !(e instanceof IllegalArgumentException)
+                    && (!(e instanceof org.springframework.web.reactive.function.client.WebClientResponseException http)
+                        || http.getStatusCode().is5xxServerError() || http.getStatusCode().value() == 429);
+                if (attempt == 2 || !retryable) {
+                    String reason = e instanceof org.springframework.web.reactive.function.client.WebClientResponseException http
+                        ? "HTTP " + http.getStatusCode().value() : e.getClass().getSimpleName();
+                    throw new IllegalArgumentException("PDF 第 " + first + "–" + last + " 页解析失败（" + reason + "）", e);
+                }
+                Thread.sleep(2000);
+            }
+        }
+    }
+
+    /** 提取一页文本和图片，标记原文页码以便模型判断题目归属。 */
+    private String readPage(PDDocument pdf, PDFTextStripper stripper, Path directory, long taskId, int page) throws Exception {
+        stripper.setStartPage(page);
+        stripper.setEndPage(page);
+        StringBuilder text = new StringBuilder("\n第").append(page).append("页\n").append(stripper.getText(pdf));
+        images(pdf.getPage(page - 1).getResources(), directory, taskId, page, new int[]{0}, new HashSet<>(), text);
+        return text.toString();
+    }
+
+    /** 提取页面和嵌套表单内的大图，忽略小装饰图。 */
+    private void images(PDResources resources,Path directory,long task,int page,int[] index,Set<Object> visited,StringBuilder text) throws Exception {
+        if(resources==null || !visited.add(resources.getCOSObject())) return;
+        for(var name:resources.getXObjectNames()) {
+            var object=resources.getXObject(name);
+            if(object instanceof PDImageXObject image && image.getWidth()>=80 && image.getHeight()>=80) {
+                String filename="p"+page+"_"+(++index[0])+".png";
+                var bitmap=image.getImage();
+                if(isQrCode(bitmap)) continue;
+                ImageIO.write(bitmap,"png",directory.resolve(filename).toFile());
+                text.append("\n![原文图片](/static/images/").append(task).append('/').append(filename).append(")\n");
+            } else if(object instanceof PDFormXObject form) images(form.getResources(),directory,task,page,index,visited,text);
+        }
+    }
+    /** 识别二维码，避免将推广二维码当作知识图入库。 */
+    private boolean isQrCode(java.awt.image.BufferedImage image) {
+        var bitmap=new com.google.zxing.BinaryBitmap(new com.google.zxing.common.HybridBinarizer(new com.google.zxing.client.j2se.BufferedImageLuminanceSource(image)));
+        try {
+            new com.google.zxing.qrcode.QRCodeReader().decode(bitmap);
+            return true;
+        } catch(com.google.zxing.ReaderException e) { return false; }
+    }
+}

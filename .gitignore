@@ -1,0 +1,26 @@
+.env
+data/
+backend/target/
+*.log
+.maven-cache/
+backend/.maven-cache/
+frontend/node_modules/
+frontend/dist/
+frontend/.npm-cache/
+deploy/compose.env
+
+# 本地素材、IDE 配置和开发记录
+.env.*
+/resource/
+/.idea/
+/interview_prep_system_design.md
+/docs/后端开发/发现.md
+/docs/后端开发/计划.md
+/docs/后端开发/目标.md
+/docs/后端开发/进度.md
+/docs/后端开发/样例/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.key

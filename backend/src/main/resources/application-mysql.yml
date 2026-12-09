@@ -1,0 +1,12 @@
+spring:
+  datasource:
+    url: ${MINDLOOP_DB_URL:jdbc:mysql://127.0.0.1:3306/mindloop?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true}
+    username: ${MINDLOOP_DB_USER:mindloop}
+    password: ${MINDLOOP_DB_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      connection-init-sql: SET time_zone = '+00:00'
+  flyway:
+    locations: classpath:db/mysql
+mindloop:
+  mysql: true

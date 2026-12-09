@@ -1,0 +1,17 @@
+*
+!backend
+backend/*
+!backend/pom.xml
+!backend/src
+!frontend
+frontend/*
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/src
+!deploy
+deploy/*
+!deploy/*.Dockerfile
+!deploy/nginx.conf
