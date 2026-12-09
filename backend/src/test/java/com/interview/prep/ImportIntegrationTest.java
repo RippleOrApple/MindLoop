@@ -64,8 +64,8 @@ class ImportIntegrationTest {
             bytes = out.toByteArray();
         }
         questions.insert("JVM", candidate());
-        when(llm.parsePdf(anyString(), eq("JVM"), eq(1), eq(5))).thenThrow(new IllegalArgumentException());
-        when(llm.parsePdf(anyString(), eq("JVM"), eq(6), eq(7))).thenReturn(List.of(candidate()));
+        when(llm.parsePdf(anyString(), eq("JVM"), eq(1), eq(5), eq(""))).thenThrow(new IllegalArgumentException());
+        when(llm.parsePdf(anyString(), eq("JVM"), eq(6), eq(7), eq(""))).thenReturn(List.of(candidate()));
         var file = new MockMultipartFile("file","模拟.pdf","application/pdf",bytes);
         long id = imports.upload(file,"JVM");
         await(id,"READY");
@@ -74,10 +74,30 @@ class ImportIntegrationTest {
         assertThat(imports.confirm(id,List.of(candidate()))).containsEntry("importedCount", 0);
         assertThat(imports.get(id)).containsEntry("status", "READY");
 
-        when(llm.parsePdf(anyString(), eq("JVM"), eq(6), eq(7))).thenThrow(new IllegalArgumentException());
+        when(llm.parsePdf(anyString(), eq("JVM"), eq(6), eq(7), eq(""))).thenThrow(new IllegalArgumentException());
         long failed = imports.upload(file,"JVM");
         await(failed,"FAILED");
         assertThat(imports.get(failed).get("errorMessage").toString()).contains("1–5", "6–7");
+    }
+
+    /** 校对预览与确认入库统一清理章节并生成来源。 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "' 内存管理 ',内存管理,JVM · 内存管理", "'   ','',JVM", ",'',JVM", "JVM · 调优,JVM · 调优,JVM · 调优"
+    })
+    void normalizesPreviewAndStoredSource(String chapter, String cleaned, String source) throws Exception {
+        var input = new ParsedQuestion(chapter, "模型拼接的来源", "内存问题", "答案", List.of(), List.of(), List.of(), 1);
+        when(llm.parse(anyString(), anyString())).thenReturn(List.of(input));
+        var file = new MockMultipartFile("file", "内存.md", "text/plain", "# 内存问题".getBytes(StandardCharsets.UTF_8));
+        long id = imports.upload(file, "JVM");
+        await(id, "READY");
+        var preview = json.valueToTree(imports.get(id).get("previewQuestions")).get(0);
+        assertThat(preview.path("chapter").asText()).isEqualTo(cleaned);
+        assertThat(preview.path("source").asText()).isEqualTo(source);
+        imports.confirm(id, List.of(input));
+        var saved = questionMapper.selectList(null).get(0);
+        assertThat(saved.chapter).isEqualTo(cleaned);
+        assertThat(saved.source).isEqualTo(source);
     }
 
     /** 验证模型异常可通过任务状态查询。 */

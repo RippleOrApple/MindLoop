@@ -29,7 +29,7 @@ class PdfDocumentParserTest {
             doc.save(file.toFile());
         }
         var llm=mock(DeepSeekClient.class);
-        when(llm.parsePdf(anyString(),eq("JVM"),eq(1),eq(1))).thenAnswer(invocation->{
+        when(llm.parsePdf(anyString(),eq("JVM"),eq(1),eq(1),eq(""))).thenAnswer(invocation->{
             String text=invocation.getArgument(0);
             assertThat(text).contains("What is JVM memory?");
             assertThat(text.split("原文图片",-1)).hasSize(2);
@@ -49,10 +49,10 @@ class PdfDocumentParserTest {
         var llm = mock(DeepSeekClient.class);
         var failure = org.springframework.web.reactive.function.client.WebClientResponseException.create(
             status, "error", org.springframework.http.HttpHeaders.EMPTY, null, null);
-        when(llm.parsePdf(anyString(), anyString(), anyInt(), anyInt())).thenThrow(failure);
+        when(llm.parsePdf(anyString(), anyString(), anyInt(), anyInt(), anyString())).thenThrow(failure);
         assertThatThrownBy(() -> new PdfDocumentParser(llm).parse(file, "JVM", 888890, progress -> {}))
             .hasMessageContaining("HTTP " + status).hasMessageContaining("6–12（已停止，未解析）");
-        verify(llm).parsePdf(anyString(), eq("JVM"), eq(1), eq(5));
+        verify(llm).parsePdf(anyString(), eq("JVM"), eq(1), eq(5), eq(""));
         verifyNoMoreInteractions(llm);
     }
 
@@ -65,17 +65,18 @@ class PdfDocumentParserTest {
         }
         var llm = mock(DeepSeekClient.class);
         var parser = new PdfDocumentParser(llm);
-        when(llm.parsePdf(anyString(), eq("JVM"), eq(6), eq(10))).thenThrow(new IllegalArgumentException());
+        when(llm.parsePdf(anyString(), eq("JVM"), eq(6), eq(10), eq("运行时内存"))).thenThrow(new IllegalArgumentException());
         var sample = new ParsedQuestion("", "", "内存", "堆", List.of(), List.of(), List.of(), 1);
-        when(llm.parsePdf(anyString(), eq("JVM"), eq(1), eq(5))).thenReturn(List.of(sample));
-        when(llm.parsePdf(anyString(), eq("JVM"), eq(11), eq(12))).thenReturn(List.of(sample));
+        var chapter = new ParsedQuestion(" 运行时内存 ", "", "内存分区", "堆和栈", List.of(), List.of(), List.of(), 1);
+        when(llm.parsePdf(anyString(), eq("JVM"), eq(1), eq(5), eq(""))).thenReturn(List.of(chapter, sample));
+        when(llm.parsePdf(anyString(), eq("JVM"), eq(11), eq(12), eq("运行时内存"))).thenReturn(List.of(sample));
         var result = parser.parse(file, "JVM", 888889, progress -> {});
         assertThat(result.failedPages()).containsExactly("6–10（资料或模型返回格式有误）");
-        assertThat(result.questions()).hasSize(2);
+        assertThat(result.questions()).hasSize(3);
         var order = inOrder(llm);
-        order.verify(llm).parsePdf(argThat(text -> text.contains("第7页") && !text.contains("第8页")), eq("JVM"), eq(1), eq(5));
-        order.verify(llm).parsePdf(argThat(text -> text.startsWith("\n第6页") && text.contains("第12页")), eq("JVM"), eq(6), eq(10));
-        order.verify(llm).parsePdf(argThat(text -> text.startsWith("\n第11页") && text.contains("第12页")), eq("JVM"), eq(11), eq(12));
+        order.verify(llm).parsePdf(argThat(text -> text.contains("第7页") && !text.contains("第8页")), eq("JVM"), eq(1), eq(5), eq(""));
+        order.verify(llm).parsePdf(argThat(text -> text.startsWith("\n第6页") && text.contains("第12页")), eq("JVM"), eq(6), eq(10), eq("运行时内存"));
+        order.verify(llm).parsePdf(argThat(text -> text.startsWith("\n第11页") && text.contains("第12页")), eq("JVM"), eq(11), eq(12), eq("运行时内存"));
         order.verifyNoMoreInteractions();
     }
 }

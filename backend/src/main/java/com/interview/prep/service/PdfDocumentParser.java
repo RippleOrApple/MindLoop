@@ -31,6 +31,7 @@ public class PdfDocumentParser implements DocumentParser {
         try (PDDocument pdf = Loader.loadPDF(file.toFile())) {
             PDFTextStripper stripper = new PDFTextStripper();
             stripper.setSortByPosition(true);
+            String currentChapter = "";
             int consecutiveOutages = 0;
             int total = pdf.getNumberOfPages();
             for (int first = 1; first <= total; first += MAIN_PAGES) {
@@ -44,7 +45,12 @@ public class PdfDocumentParser implements DocumentParser {
                         }
                         chunk.append(pages.get(page));
                     }
-                    result.addAll(parseWindow(chunk.toString(), topic, first, last));
+                    var batch = parseWindow(chunk.toString(), topic, first, last, currentChapter);
+                    result.addAll(batch);
+                    for (var question : batch) {
+                        if (question.chapter() != null && !question.chapter().isBlank())
+                            currentChapter = question.chapter().strip();
+                    }
                     consecutiveOutages = 0;
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
@@ -69,10 +75,10 @@ public class PdfDocumentParser implements DocumentParser {
     }
 
     /** 只重试当前切片一次，失败时指明页码及异常类别。 */
-    private List<ParsedQuestion> parseWindow(String text, String topic, int first, int last) throws Exception {
+    private List<ParsedQuestion> parseWindow(String text, String topic, int first, int last, String currentChapter) throws Exception {
         for (int attempt = 1; ; attempt++) {
             try {
-                return llm.parsePdf(text, topic, first, last);
+                return llm.parsePdf(text, topic, first, last, currentChapter);
             } catch (Exception e) {
                 if (e instanceof InterruptedException interrupted) throw interrupted;
                 if (attempt == 2 || !ModelFailure.from(e).retry()) throw e;

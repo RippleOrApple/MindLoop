@@ -54,11 +54,13 @@ public class ImportService {
     public Map<String,Object> get(long id) throws Exception {
         var task=require(id); Map<String,Object> result=new LinkedHashMap<>();
         result.put("taskId",id);result.put("fileName",task.fileName);result.put("topic",task.topic);result.put("status",task.status);result.put("progress",task.progress);result.put("errorMessage",task.errorMessage);
-        var preview = task.previewJson == null ? json.createArrayNode() : json.readTree(task.previewJson);
-        result.put("previewQuestions", preview);
+        List<ParsedQuestion> saved = task.previewJson == null ? List.of()
+            : json.readerForListOf(ParsedQuestion.class).readValue(task.previewJson);
+        var preview = saved.stream().map(p -> p.withSource(task.topic)).toList();
+        result.put("previewQuestions", json.valueToTree(preview));
         if ("READY".equals(task.status)) {
             List<String> titles = new ArrayList<>();
-            preview.forEach(row -> titles.add(row.path("title").asText().strip()));
+            preview.forEach(row -> titles.add(row.title().strip()));
             result.put("duplicateTitles", questions.existingTitles(task.topic, titles));
         }
         return result;

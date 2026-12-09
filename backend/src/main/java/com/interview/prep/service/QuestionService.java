@@ -88,8 +88,9 @@ public class QuestionService {
     }
     /** 将预览题目转成可入库的实体。 */
     public void insert(String topic, ParsedQuestion p) {
-        var q=new Question(); q.userId=1L; q.topic=topic; q.chapter=p.chapter()==null?"":p.chapter();
-        q.source=p.source()==null || p.source().isBlank() ? (q.chapter.isBlank() ? topic : topic+" · "+q.chapter) : p.source(); q.title=p.title().strip(); q.standardAnswer=p.standardAnswer();
+        p = p.withSource(topic);
+        var q=new Question(); q.userId=1L; q.topic=topic; q.chapter=p.chapter();
+        q.source=p.source(); q.title=p.title().strip(); q.standardAnswer=p.standardAnswer();
         q.subQuestions=cleanProbes(p.subQuestions()); q.imageCaptions=empty(p.imageCaptions()); q.companyTags=empty(p.companyTags());
         q.frequency=p.frequency()==null?1:p.frequency(); mapper.insert(q);
     }
