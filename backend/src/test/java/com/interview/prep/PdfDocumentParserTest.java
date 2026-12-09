@@ -35,7 +35,7 @@ class PdfDocumentParserTest {
             assertThat(text.split("原文图片",-1)).hasSize(2);
             return List.of(new ParsedQuestion("内存","JVM","问题","答案",List.of(),List.of(),List.of(),1));
         });
-        assertThat(new PdfDocumentParser(llm).parse(file,"JVM",888888,p->{})).hasSize(1);
+        assertThat(new PdfDocumentParser(llm).parse(file,"JVM",888888,p->{}).questions()).hasSize(1);
     }
     /** 验证 12 页资料的三段归属范围、重叠页和末段边界。 */
     @Test void assignsEachQuestionToOneWindow() throws Exception {
@@ -46,7 +46,13 @@ class PdfDocumentParserTest {
         }
         var llm = mock(DeepSeekClient.class);
         var parser = new PdfDocumentParser(llm);
-        parser.parse(file, "JVM", 888889, progress -> {});
+        when(llm.parsePdf(anyString(), eq("JVM"), eq(6), eq(10))).thenThrow(new IllegalArgumentException());
+        var sample = new ParsedQuestion("", "", "内存", "堆", List.of(), List.of(), List.of(), 1);
+        when(llm.parsePdf(anyString(), eq("JVM"), eq(1), eq(5))).thenReturn(List.of(sample));
+        when(llm.parsePdf(anyString(), eq("JVM"), eq(11), eq(12))).thenReturn(List.of(sample));
+        var result = parser.parse(file, "JVM", 888889, progress -> {});
+        assertThat(result.failedPages()).containsExactly("6–10");
+        assertThat(result.questions()).hasSize(2);
         var order = inOrder(llm);
         order.verify(llm).parsePdf(argThat(text -> text.contains("第7页") && !text.contains("第8页")), eq("JVM"), eq(1), eq(5));
         order.verify(llm).parsePdf(argThat(text -> text.startsWith("\n第6页") && text.contains("第12页")), eq("JVM"), eq(6), eq(10));

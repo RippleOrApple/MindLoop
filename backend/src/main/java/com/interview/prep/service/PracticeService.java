@@ -46,10 +46,10 @@ public class PracticeService {
             throw new IllegalArgumentException("请选择练习模式");
         }
         Question question = questions.get(questionId);
-        var grade = llm.grade(context(question), answer);
-        var probes = probes(question);
-        String first = probes.isEmpty()
-            ? java.util.Objects.toString(grade.nextProbeQuestion(), "") : probes.get(0);
+        var grade = llm.grade(context(question) + "\n候选追问：" + probes(question)
+            + "\n根据首次回答选择至多一个尚未覆盖的候选问题，原样填入 next_probe_question。"
+            + "候选均已覆盖时返回空字符串；没有预设候选时可根据遗漏点提问。", answer);
+        String first = java.util.Objects.toString(grade.nextProbeQuestion(), "").strip();
         String matched = json.writeValueAsString(grade.matchedPoints());
         String missed = json.writeValueAsString(grade.missedPoints());
         Long id = transaction.execute(status -> {
@@ -92,45 +92,45 @@ public class PracticeService {
         });
     }
 
-    /** 组装上下文，并按题库追问顺序附上下一个问题。 */
+    /** 根据已问问题及完整作答上下文，引导模型选择尚未覆盖的追问。 */
     private Flux<ServerSentEvent<Map<String,Object>>> reply(long id, String mode, String message,
                                                             Map<String,Object> session, Question question) {
         var history = messages(id);
         var probes = probes(question);
         boolean interviewer = "INTERVIEWER".equals(mode);
-        long asked = history.stream()
-            .filter(row -> "INTERVIEWER".equals(row.get("chatMode")) && "ASSISTANT".equals(row.get("role"))).count();
-        String next = interviewer && asked < probes.size() ? probes.get((int) asked) : "";
-        int remaining = Math.max(0, probes.size() - (int) asked - (next.isEmpty() ? 0 : 1));
+        var asked = history.stream()
+            .filter(row -> "INTERVIEWER".equals(row.get("chatMode")) && "ASSISTANT".equals(row.get("role")))
+            .map(row -> row.get("content").toString()).toList();
+        var candidates = probes.stream().filter(probe -> asked.stream().noneMatch(reply -> reply.contains(probe))).toList();
         String instruction = interviewer
-            ? "你是面试官。用中文简要点评当前回答的准确点和遗漏点。仅点评，本轮后续问题由系统添加。"
+            ? "你是面试官。先简要点评本轮回答，再结合首次回答和全部对话判断哪些知识点已经覆盖。"
+                + "从以下候选中最多选一道尚未覆盖、未问过的问题，自然过渡，保留所选问句原文。"
+                + "若无合适候选，只点评并结束本题。候选追问：" + candidates
             : "你是技术导师。用中文直接回答用户的疑问，可以举小例子。";
         var prompt = new ArrayList<Map<String,String>>();
         prompt.add(Map.of("role", "system", "content", instruction + "\n" + context(question)));
         prompt.add(Map.of("role", "user", "content", "首次作答：" + session.get("userAnswer")));
         for (var row : history) {
-            if (mode.equals(row.get("chatMode"))) {
+            if (interviewer || mode.equals(row.get("chatMode"))) {
                 prompt.add(Map.of("role", row.get("role").toString().toLowerCase(java.util.Locale.ROOT),
                     "content", row.get("content").toString()));
             }
         }
         prompt.add(Map.of("role", "user", "content", message));
         StringBuilder answer = new StringBuilder();
-        String suffix = interviewer ? (next.isEmpty() ? "\n\n本题追问结束，可以进入下一题。" : "\n\n接下来：" + next) : "";
-        var tokens = llm.streamChat(prompt);
-        if (!suffix.isEmpty()) tokens = tokens.concatWith(Flux.just(suffix));
-        return tokens.map(token -> {
+        return llm.streamChat(prompt).map(token -> {
             answer.append(token);
             return event("delta", Map.of("content", token));
         }).concatWith(Mono.fromCallable(() -> {
-            if (answer.toString().isBlank() || answer.toString().equals(suffix)) {
+            if (answer.toString().isBlank()) {
                 throw new IllegalStateException("模型回复为空");
             }
             Long messageId = transaction.execute(status -> {
                 saveMessage(id, "USER", mode, message);
                 return saveMessage(id, "ASSISTANT", mode, answer.toString());
             });
-            return event("done", Map.of("messageId", messageId, "remainingSubQuestions", remaining));
+            return event("done", Map.of("messageId", messageId, "remainingSubQuestions", candidates.stream()
+                .filter(probe -> !interviewer || answer.indexOf(probe) < 0).count()));
         }).subscribeOn(Schedulers.boundedElastic()));
     }
 

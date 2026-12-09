@@ -40,9 +40,11 @@ public class ImportService {
     private void parse(ImportTask task,Path path,DocumentParser parser) {
         try {
             mapper.update(null,new UpdateWrapper<ImportTask>().setSql("updated_at=CURRENT_TIMESTAMP").eq("id",task.id).set("status","PARSING"));
-            var candidates=parser.parse(path,task.topic,task.id,p->mapper.update(null,new UpdateWrapper<ImportTask>().setSql("updated_at=CURRENT_TIMESTAMP").eq("id",task.id).set("progress",p)));
-            if(candidates.isEmpty()) throw new IllegalArgumentException("未提取到题目");
-            mapper.update(null,new UpdateWrapper<ImportTask>().setSql("updated_at=CURRENT_TIMESTAMP").eq("id",task.id).set("status","READY").set("progress",100).set("preview_json",json.writeValueAsString(candidates)));
+            var parsed=parser.parse(path,task.topic,task.id,p->mapper.update(null,new UpdateWrapper<ImportTask>().setSql("updated_at=CURRENT_TIMESTAMP").eq("id",task.id).set("progress",p)));
+            var candidates = parsed.questions();
+            String warning = parsed.failedPages().isEmpty() ? null : "解析失败页段：" + String.join("、", parsed.failedPages());
+            if (candidates.isEmpty()) throw new IllegalArgumentException(warning == null ? "未提取到题目" : warning);
+            mapper.update(null,new UpdateWrapper<ImportTask>().setSql("updated_at=CURRENT_TIMESTAMP").eq("id",task.id).set("status","READY").set("progress",100).set("error_message", warning).set("preview_json",json.writeValueAsString(candidates)));
         } catch(IllegalArgumentException e) { fail(task.id,e.getMessage()); }
         catch(Exception e) { fail(task.id,"解析失败，请检查资料文本、模型配置或网络后重新上传"); }
     }
@@ -52,14 +54,28 @@ public class ImportService {
     public Map<String,Object> get(long id) throws Exception {
         var task=require(id); Map<String,Object> result=new LinkedHashMap<>();
         result.put("taskId",id);result.put("fileName",task.fileName);result.put("topic",task.topic);result.put("status",task.status);result.put("progress",task.progress);result.put("errorMessage",task.errorMessage);
-        result.put("previewQuestions",task.previewJson==null?List.of():json.readTree(task.previewJson));return result;
+        var preview = task.previewJson == null ? json.createArrayNode() : json.readTree(task.previewJson);
+        result.put("previewQuestions", preview);
+        if ("READY".equals(task.status)) {
+            List<String> titles = new ArrayList<>();
+            preview.forEach(row -> titles.add(row.path("title").asText().strip()));
+            result.put("duplicateTitles", questions.existingTitles(task.topic, titles));
+        }
+        return result;
     }
     /** 在同一事务内确认任务并批量入库，重复确认会被拒绝。 */
-    @Transactional public int confirm(long id,List<ParsedQuestion> inputs) {
-        var task=require(id); if(inputs.isEmpty()) throw new IllegalArgumentException("至少保留一道题目");
-        int changed=mapper.update(null,new UpdateWrapper<ImportTask>().setSql("updated_at=CURRENT_TIMESTAMP").eq("id",id).eq("status","READY").set("status","IMPORTED"));
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.SERIALIZABLE)
+    public Map<String,Object> confirm(long id,List<ParsedQuestion> inputs) {
+        if(inputs.isEmpty()) throw new IllegalArgumentException("至少保留一道题目");
+        int changed=mapper.update(null,new UpdateWrapper<ImportTask>().setSql("updated_at=CURRENT_TIMESTAMP").eq("id",id).eq("user_id",1).eq("status","READY").set("status","IMPORTED"));
         if(changed!=1) throw new IllegalArgumentException("仅可确认已完成解析且尚未入库的任务");
-        for(var input:inputs) questions.insert(task.topic,input);return inputs.size();
+        String topic = require(id).topic;
+        List<String> duplicates = new ArrayList<>();
+        for (var input : inputs) {
+            if (questions.hasTitle(topic, input.title())) duplicates.add(input.title());
+            else questions.insert(topic, input);
+        }
+        return Map.of("importedCount", inputs.size() - duplicates.size(), "duplicateTitles", duplicates);
     }
     /** 获取当前用户的任务。 */
     private ImportTask require(long id) { var task=mapper.selectById(id);if(task==null || task.userId!=1L) throw new IllegalArgumentException("导入任务不存在");return task; }

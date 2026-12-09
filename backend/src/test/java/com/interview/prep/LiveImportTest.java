@@ -26,7 +26,7 @@ class LiveImportTest {
             output.save(sample.toFile());
         }
         var parser=new PdfDocumentParser(llm);
-        var parsed=parser.parse(sample,"JVM",999999,p->{});
+        var parsed=parser.parse(sample,"JVM",999999,p->{}).questions();
         assertThat(parsed).isNotEmpty(); assertThat(parsed).allSatisfy(q->{assertThat(q.title()).isNotBlank();assertThat(q.standardAnswer()).isNotBlank();});
         Files.writeString(Path.of("target/JVM解析样例.json"),new com.fasterxml.jackson.databind.ObjectMapper().writerWithDefaultPrettyPrinter().writeValueAsString(parsed));
     }

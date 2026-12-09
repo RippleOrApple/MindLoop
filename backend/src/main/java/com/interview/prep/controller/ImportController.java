@@ -19,5 +19,5 @@ public class ImportController {
     /** 查看任务进度和预览。 */
     @GetMapping("/{id}") public Result<?> get(@PathVariable long id) throws Exception { return Result.ok(service.get(id)); }
     /** 将人工校对后的题目确认入库。 */
-    @PostMapping("/{id}/confirm") public Result<?> confirm(@PathVariable long id,@Valid @RequestBody ConfirmRequest request) { return Result.ok(Map.of("importedCount",service.confirm(id,request.questions()))); }
+    @PostMapping("/{id}/confirm") public Result<?> confirm(@PathVariable long id,@Valid @RequestBody ConfirmRequest request) { return Result.ok(service.confirm(id,request.questions())); }
 }

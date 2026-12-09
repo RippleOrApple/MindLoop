@@ -26,6 +26,11 @@ public class QuestionController {
 
     /** 查看题目详情。 */
     @GetMapping("/{id}") public Result<?> get(@PathVariable long id) { return Result.ok(service.get(id)); }
+    /** 删除题目及其练习记录。 */
+    @DeleteMapping("/{id}") public Result<?> delete(@PathVariable long id) {
+        service.delete(id);
+        return Result.ok(null);
+    }
     /** 修改题目与标准答案。 */
     @PutMapping("/{id}") public Result<?> update(@PathVariable long id,@Valid @RequestBody ParsedQuestion input) { return Result.ok(service.update(id,input)); }
 }

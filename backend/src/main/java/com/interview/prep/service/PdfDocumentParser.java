@@ -21,10 +21,11 @@ public class PdfDocumentParser implements DocumentParser {
     private static final int CONTEXT_PAGES = 2;
 
     /** 每批抽取五页内开始的题目，后两页只供补全跨页答案。 */
-    public List<ParsedQuestion> parse(Path file,String topic,long taskId,IntConsumer progress) throws Exception {
+    public ParseResult parse(Path file,String topic,long taskId,IntConsumer progress) throws Exception {
         Path directory = Path.of("data/assets/images", Long.toString(taskId));
         Files.createDirectories(directory);
         List<ParsedQuestion> result = new ArrayList<>();
+        List<String> failedPages = new ArrayList<>();
         Map<Integer,String> pages = new HashMap<>();
         try (PDDocument pdf = Loader.loadPDF(file.toFile())) {
             PDFTextStripper stripper = new PDFTextStripper();
@@ -33,19 +34,26 @@ public class PdfDocumentParser implements DocumentParser {
             for (int first = 1; first <= total; first += MAIN_PAGES) {
                 int last = Math.min(first + MAIN_PAGES - 1, total);
                 int contextEnd = Math.min(last + CONTEXT_PAGES, total);
-                StringBuilder chunk = new StringBuilder();
-                for (int page = first; page <= contextEnd; page++) {
-                    if (!pages.containsKey(page)) {
-                        pages.put(page, readPage(pdf, stripper, directory, taskId, page));
+                try {
+                    StringBuilder chunk = new StringBuilder();
+                    for (int page = first; page <= contextEnd; page++) {
+                        if (!pages.containsKey(page)) {
+                            pages.put(page, readPage(pdf, stripper, directory, taskId, page));
+                        }
+                        chunk.append(pages.get(page));
                     }
-                    chunk.append(pages.get(page));
+                    result.addAll(parseWindow(chunk.toString(), topic, first, last));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw interrupted;
+                } catch (Exception failed) {
+                    failedPages.add(first + "–" + last);
                 }
-                result.addAll(parseWindow(chunk.toString(), topic, first, last));
                 for (int page = first; page <= last; page++) pages.remove(page);
                 progress.accept(10 + 85 * last / total);
             }
         }
-        return result;
+        return new ParseResult(result, failedPages);
     }
 
     /** 只重试当前切片一次，失败时指明页码及异常类别。 */
@@ -54,6 +62,7 @@ public class PdfDocumentParser implements DocumentParser {
             try {
                 return llm.parsePdf(text, topic, first, last);
             } catch (Exception e) {
+                if (e instanceof InterruptedException interrupted) throw interrupted;
                 boolean retryable = !(e instanceof IllegalArgumentException)
                     && (!(e instanceof org.springframework.web.reactive.function.client.WebClientResponseException http)
                         || http.getStatusCode().is5xxServerError() || http.getStatusCode().value() == 429);

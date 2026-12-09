@@ -40,14 +40,44 @@ class ImportIntegrationTest {
     @Test void importLifecycle() throws Exception {
         long id=imports.upload(new MockMultipartFile("file","JVM.md","text/markdown","# JVM\n## 1. 内存区域\n堆和栈".getBytes(StandardCharsets.UTF_8)),"JVM");
         await(id,"READY"); assertThat(imports.get(id).get("previewQuestions").toString()).contains("内存区域");
-        assertThat(imports.confirm(id,List.of(candidate()))).isEqualTo(1);
+        assertThat(imports.confirm(id,List.of(candidate(),candidate())))
+            .containsEntry("importedCount",1).containsEntry("duplicateTitles",List.of(candidate().title()));
         assertThatThrownBy(()->imports.confirm(id,List.of(candidate()))).isInstanceOf(IllegalArgumentException.class);
         var page=questions.list("JVM","内存",1,20); assertThat(page.get("total")).isEqualTo(1L);
         var q=questionMapper.selectList(null).get(0); assertThat(q.subQuestions).containsExactly("哪些区域线程共享？");
         questions.update(q.id,new ParsedQuestion(null,null,"更新问题","更新答案",List.of("新追问"),null,null,null));
         assertThat(questions.get(q.id).standardAnswer).isEqualTo("更新答案");
         assertThat(questions.topics()).hasSize(1);
+        notes.save(q.id, "笔记");
+        http.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/v1/questions/" + q.id))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value(0));
+        assertThat(questions.topics()).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM study_note WHERE question_id=?", Integer.class, q.id)).isZero();
     }
+    /** 验证 PDF 失败页段随任务保存，其他页可预览且会跳过旧题。 */
+    @Test void partialPdfImport() throws Exception {
+        byte[] bytes;
+        try (var pdf = new org.apache.pdfbox.pdmodel.PDDocument(); var out = new java.io.ByteArrayOutputStream()) {
+            for (int page = 0; page < 7; page++) pdf.addPage(new org.apache.pdfbox.pdmodel.PDPage());
+            pdf.save(out);
+            bytes = out.toByteArray();
+        }
+        questions.insert("JVM", candidate());
+        when(llm.parsePdf(anyString(), eq("JVM"), eq(1), eq(5))).thenThrow(new IllegalArgumentException());
+        when(llm.parsePdf(anyString(), eq("JVM"), eq(6), eq(7))).thenReturn(List.of(candidate()));
+        var file = new MockMultipartFile("file","模拟.pdf","application/pdf",bytes);
+        long id = imports.upload(file,"JVM");
+        await(id,"READY");
+        assertThat(imports.get(id)).containsEntry("duplicateTitles", Set.of(candidate().title()));
+        assertThat(imports.get(id).get("errorMessage").toString()).contains("1–5");
+        assertThat(imports.confirm(id,List.of(candidate()))).containsEntry("importedCount", 0);
+
+        when(llm.parsePdf(anyString(), eq("JVM"), eq(6), eq(7))).thenThrow(new IllegalArgumentException());
+        long failed = imports.upload(file,"JVM");
+        await(failed,"FAILED");
+        assertThat(imports.get(failed).get("errorMessage").toString()).contains("1–5", "6–7");
+    }
+
     /** 验证模型异常可通过任务状态查询。 */
     @Test void modelFailure() throws Exception {
         when(llm.parse(anyString(),anyString())).thenThrow(new IllegalStateException("模型不可用"));
@@ -79,15 +109,17 @@ class ImportIntegrationTest {
         long questionId = ((Number) next.get("id")).longValue();
         assertThat(questions.next("RANDOM", null, List.of(questionId), false)).isNull();
         when(llm.grade(anyString(), eq("可以运行字节码"))).thenReturn(new DeepSeekClient.Grade(
-            80, List.of("字节码"), List.of("运行时结构"), "回答准确", "额外追问"));
+            80, List.of("字节码"), List.of("运行时结构"), "回答准确", "JIT 有什么作用？"));
         when(llm.streamChat(anyList())).thenReturn(reactor.core.publisher.Flux.just("准确。"));
         var grade = practice.evaluate(questionId, "TOPIC", "可以运行字节码");
         long session = ((Number) grade.get("sessionId")).longValue();
-        assertThat(grade.get("nextProbeQuestion")).isEqualTo("字节码是什么？");
+        assertThat(grade.get("nextProbeQuestion")).isEqualTo("JIT 有什么作用？");
         var events = practice.chat(session, "INTERVIEWER", "编译产物").collectList().block();
         assertThat(events).extracting(org.springframework.http.codec.ServerSentEvent::event)
-            .containsExactly("delta", "delta", "done");
-        assertThat(events.get(1).data()).containsEntry("content", "\n\n接下来：JIT 有什么作用？");
+            .containsExactly("delta", "done");
+        assertThat(events.get(0).data()).containsEntry("content", "准确。");
+        verify(llm).streamChat(argThat(prompt -> prompt.get(0).get("content").contains("候选追问：[字节码是什么？]")
+            && prompt.stream().anyMatch(row -> row.get("content").contains("可以运行字节码"))));
         var tutor = practice.chat(session, "TUTOR", "请举例").collectList().block();
         assertThat(tutor).extracting(org.springframework.http.codec.ServerSentEvent::event).containsExactly("delta", "done");
         assertThat((List<?>) practice.history(session).get("messages")).hasSize(5);

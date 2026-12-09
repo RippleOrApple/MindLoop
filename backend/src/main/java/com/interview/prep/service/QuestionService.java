@@ -55,6 +55,29 @@ public class QuestionService {
         if(q==null || q.userId!=1L) throw new IllegalArgumentException("题目不存在");
         return q;
     }
+    /** 删除当前用户的题目，相关笔记、会话和消息由外键一并清理。 */
+    public void delete(long id) {
+        if (mapper.delete(new QueryWrapper<Question>().eq("id", id).eq("user_id", 1)) == 0)
+            throw new IllegalArgumentException("题目不存在");
+    }
+
+    /** 按专题和标题检查现有题目，包括旧数据中的首尾空格。 */
+    public boolean hasTitle(String topic, String title) {
+        return mapper.exists(new QueryWrapper<Question>().eq("user_id", 1).eq("topic", topic)
+            .apply("TRIM(title) = {0}", title.strip()));
+    }
+
+    /** 分批查询预览中已入库的标题，限制每条 SQL 的参数数量。 */
+    public Set<String> existingTitles(String topic, List<String> titles) {
+        Set<String> existing = new HashSet<>();
+        for (int start = 0; start < titles.size(); start += 300) {
+            var batch = titles.subList(start, Math.min(start + 300, titles.size()));
+            mapper.selectObjs(new QueryWrapper<Question>().select("TRIM(title)").eq("user_id", 1)
+                .eq("topic", topic).in("TRIM(title)", batch)).forEach(title -> existing.add(title.toString()));
+        }
+        return existing;
+    }
+
     /** 保存用户校订后的题目和答案。 */
     @org.springframework.transaction.annotation.Transactional
     public Question update(long id,ParsedQuestion input) {
@@ -66,7 +89,7 @@ public class QuestionService {
     /** 将预览题目转成可入库的实体。 */
     public void insert(String topic, ParsedQuestion p) {
         var q=new Question(); q.userId=1L; q.topic=topic; q.chapter=p.chapter()==null?"":p.chapter();
-        q.source=p.source()==null || p.source().isBlank() ? (q.chapter.isBlank() ? topic : topic+" · "+q.chapter) : p.source(); q.title=p.title(); q.standardAnswer=p.standardAnswer();
+        q.source=p.source()==null || p.source().isBlank() ? (q.chapter.isBlank() ? topic : topic+" · "+q.chapter) : p.source(); q.title=p.title().strip(); q.standardAnswer=p.standardAnswer();
         q.subQuestions=empty(p.subQuestions()); q.imageCaptions=empty(p.imageCaptions()); q.companyTags=empty(p.companyTags());
         q.frequency=p.frequency()==null?1:p.frequency(); mapper.insert(q);
     }

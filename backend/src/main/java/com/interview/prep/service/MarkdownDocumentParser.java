@@ -14,7 +14,7 @@ public class MarkdownDocumentParser implements DocumentParser {
     /** 支持 Markdown 文件。 */
     public boolean supports(String extension) { return extension.equals("md"); }
     /** 使用标题定位资料结构，再由模型整理主问题和子问题。 */
-    public List<ParsedQuestion> parse(Path file,String topic,long taskId,IntConsumer progress) throws Exception {
+    public ParseResult parse(Path file,String topic,long taskId,IntConsumer progress) throws Exception {
         String text=Files.readString(file); var document=Parser.builder().build().parse(text);
         List<Integer> boundaries=new ArrayList<>(); boundaries.add(0);
         for(var node=document.getFirstChild();node!=null;node=node.getNext())
@@ -29,6 +29,6 @@ public class MarkdownDocumentParser implements DocumentParser {
             }
             progress.accept(10+70*i/(boundaries.size()-1));
         }
-        if(!chunk.isEmpty()) result.addAll(llm.parse(chunk.toString(),topic)); return result;
+        if(!chunk.isEmpty()) result.addAll(llm.parse(chunk.toString(),topic)); return new ParseResult(result, List.of());
     }
 }
